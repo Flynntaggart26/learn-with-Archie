@@ -8072,8 +8072,14 @@ export const curriculumMap: Map<string, TopicNode> = new Map(
   curriculumNodes.map((node) => [node.id, node]),
 );
 
+const subtopicMap: Map<string, TopicNode> = new Map(
+  curriculumNodes.flatMap((node) =>
+    (node.subtopics ?? []).map((sub) => [sub.id, sub] as const),
+  ),
+);
+
 export function getTopicById(topicId: string): TopicNode | undefined {
-  return curriculumMap.get(topicId);
+  return curriculumMap.get(topicId) ?? subtopicMap.get(topicId);
 }
 
 export function getPrerequisites(topicId: string): TopicNode[] {

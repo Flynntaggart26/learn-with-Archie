@@ -125,7 +125,67 @@ const STORAGE_KEYS = {
   soundEnabled: 'archie.soundEnabled',
   avatar: 'archie.avatar',
   displayName: 'archie.displayName',
+  streakLastDay: 'archie.streakLastDay',
 };
+
+// Ekosistem tetikleyicileri: bu anahtarlara YAZAN HER eylem (planner, timer,
+// quiz, tekrar, yanlış defteri, Feynman, seriler...) canlıların ihtiyacını
+// anında yeniden değerlendirir. Böylece uygulamanın herhangi bir yerinde
+// yapılan davranış, stresli canlıyı gereksinimi karşılandığında HEALTHY'ye döndürür.
+const ECOSYSTEM_TRIGGER_KEYS = new Set([
+  STORAGE_KEYS.tasks,
+  STORAGE_KEYS.focusLog,
+  STORAGE_KEYS.quizHistory,
+  STORAGE_KEYS.reviews,
+  STORAGE_KEYS.wrongBook,
+  STORAGE_KEYS.feynmanLog,
+  STORAGE_KEYS.progress,
+  STORAGE_KEYS.streak,
+  STORAGE_KEYS.metacognition,
+  STORAGE_KEYS.timerPomodoro,
+]);
+let ecoRefreshTimer = 0;
+
+// Günlük seri: izlenen her çalışma eylemi yeni günde seriyi ilerletir.
+function bumpDailyStreak() {
+  const today = new Date().toISOString().slice(0, 10);
+  const lastDay = readStorage(STORAGE_KEYS.streakLastDay, null);
+  if (lastDay === today) return;
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const current = readStorage(STORAGE_KEYS.streak, 0);
+  const next = lastDay === yesterday ? current + 1 : 1;
+  // Not: streakLastDay İLK yazılır ve streak ham setItem ile yazılır; böylece
+  // izlenen 'streak' anahtarı tetikleyicisini yeniden ateşleyip sonsuz
+  // döngüye girmez.
+  try { localStorage.setItem(STORAGE_KEYS.streak, JSON.stringify(next)); } catch { /* kota */ }
+  writeStorage(STORAGE_KEYS.streakLastDay, today);
+  AppState.streak = next;
+  if ($('plannerStatStreak')) $('plannerStatStreak').textContent = next;
+}
+
+function refreshEcosystemNow() {
+  try {
+    // Tüm canlıları yeniden değerlendir: saklanan durum güncel kalır.
+    if (typeof CREATURE_STATE_MACHINES !== 'undefined') {
+      CREATURE_STATE_MACHINES.forEach(function (c) { getCreatureHealthInfo(c); });
+    }
+    if (typeof AppState !== 'undefined' && AppState.activePage === 'aquarium') {
+      if (typeof renderEcosystemPanel === 'function') renderEcosystemPanel();
+      if (typeof renderAquarium === 'function') renderAquarium();
+    }
+  } catch (err) {
+    console.error('[eco] canlı durumu yenilenemedi:', err);
+  }
+}
+
+function scheduleEcosystemRefresh() {
+  try { bumpDailyStreak(); } catch { /* streak opsiyonel */ }
+  if (ecoRefreshTimer) return;
+  ecoRefreshTimer = setTimeout(function () {
+    ecoRefreshTimer = 0;
+    refreshEcosystemNow();
+  }, 400);
+}
 
 function readStorage(key, fallback) {
   try {
@@ -142,6 +202,9 @@ function writeStorage(key, value) {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // ignore quota errors
+  }
+  if (ECOSYSTEM_TRIGGER_KEYS.has(key)) {
+    scheduleEcosystemRefresh();
   }
 }
 
@@ -2862,6 +2925,10 @@ function finishQuiz() {
     correct,
     total,
     accuracy,
+    // İvme Turnası: her quiz oturumu zaman baskılı sayılır.
+    timed: true,
+    // Diyalektik Vatoz: sorgulayıcı Sokratik modda çözülen quizler sayılır.
+    socratic: getSocraticMode().id !== 'tatli-merakli',
   });
   writeStorage(STORAGE_KEYS.quizHistory, quizHistory);
 
@@ -3239,6 +3306,7 @@ function toggleTaskDoneById(taskId) {
   record.tasks[record.dayKey] = record.dayTasks;
   saveTasks(record.tasks);
   renderPlannerPage();
+  if (AppState.activePage === 'aquarium') renderEcosystemPanel();
 }
 
 function deleteTaskById(taskId) {
@@ -3271,6 +3339,7 @@ function toggleTaskDone(idx) {
   renderPlannerTasks();
   renderPlannerDays();
   renderPlannerStats();
+  if (AppState.activePage === 'aquarium') renderEcosystemPanel();
 }
 
 function deleteTask(idx) {
@@ -6258,14 +6327,14 @@ const CREATURE_STATE_MACHINES = [
   { id:'hypoxic-diver', name:'Hipoksik Dalgıç', old_name:'Derin Dalgıç', category:'fish', rarity:'rare', target_metric:'deep_study_sessions_per_week', target_threshold:{min:1,unit:'sessions',min_duration_minutes:45}, check_window_days:7, grace_period_hours:72, loss_type:'fled', messages:{ warning:'⚠️ Hipoksik Dalgıç basınca dayanamıyor! Bu hafta 45+ dakikalık derin çalışma oturumu yok.', lost:'🌊 Hipoksik Dalgıç derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için tek bir konuya 45+ dakika boyunca kesintisiz çalış.' }},
   { id:'anomaly-bubble', name:'Anomali Balonu', old_name:'Zikzak Kâşif', category:'fish', rarity:'rare', target_metric:'error_journal_entries_per_week', target_threshold:{min:3,unit:'entries'}, check_window_days:7, grace_period_hours:48, loss_type:'fled', messages:{ warning:'⚠️ Anomali Balonu\'nun radarı sönümleniyor! Bu hafta yeterli hata kaydı girilmedi.', lost:'🌊 Anomali Balonu derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için Yanlış Soru Defterine en az 3 hata kaydet ve analiz et.' }},
   { id:'acoustic-parrotfish', name:'Akustik Papağanbalığı', old_name:'Feynman Papağanı', category:'fish', rarity:'epic', target_metric:'feynman_voice_recordings_per_week', target_threshold:{min:2,unit:'recordings',min_duration_seconds:60}, check_window_days:7, grace_period_hours:72, loss_type:'fled', messages:{ warning:'⚠️ Akustik Papağanbalığı sessizleşiyor! Bu hafta yeterli sesli anlatım yapılmadı.', lost:'🌊 Akustik Papağanbalığı derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için bir konuyu 60+ saniye boyunca sesli anlat ve kaydet.' }},
-  { id:'marathon-grouper', name:'Maraton Orfozu', old_name:'Sabır Orfozu', category:'fish', rarity:'epic', target_metric:'study_streak_days', target_threshold:{min:7,unit:'days'}, check_window_days:7, grace_period_hours:24, loss_type:'fled', messages:{ warning:'⚠️ Maraton Orfozu\'nun metabolizması yavaşlıyor! Çalışma serisi 7\'nin altına düşmek üzere.', lost:'🌊 Maraton Orfozu derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için bugün çalış ve seriyi yeniden başlat.' }},
+  { id:'marathon-grouper', name:'Maraton Orfozu', old_name:'Sabır Orfozu', category:'fish', rarity:'epic', target_metric:'study_streak_days', target_threshold:{min:3,unit:'days'}, check_window_days:7, grace_period_hours:24, loss_type:'fled', messages:{ warning:'⚠️ Maraton Orfozu\'nun metabolizması yavaşlıyor! Çalışma serisi 3\'ün altına düşmek üzere.', lost:'🌊 Maraton Orfozu derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için bugün bir görev tamamla veya quiz çöz; seri yeniden başlasın.' }},
   { id:'acceleration-crane', name:'İvme Turnası', old_name:'Hızlı Turna', category:'fish', rarity:'rare', target_metric:'timed_quiz_sessions_per_week', target_threshold:{min:1,unit:'sessions'}, check_window_days:7, grace_period_hours:72, loss_type:'fled', messages:{ warning:'⚠️ İvme Turnası\'nın refleksleri köreliyor! Bu hafta zaman baskılı quiz çözülmedi.', lost:'🌊 İvme Turnası derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için Hızlı Tur modunda en az 1 zaman baskılı quiz çöz.' }},
   { id:'vector-lionfish', name:'Vektör Aslanbalığı', old_name:'Pusula Balığı', category:'fish', rarity:'epic', target_metric:'prerequisite_chain_compliance_rate', target_threshold:{min:80,unit:'percent'}, check_window_days:7, grace_period_hours:72, loss_type:'fled', messages:{ warning:'⚠️ Vektör Aslanbalığı\'nın pusulası sapma gösteriyor! Ön koşul zinciri atlanıyor.', lost:'🌊 Vektör Aslanbalığı derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için ön koşulları atlamadan konu kapatma oranını %80\'in üzerine çıkar.' }},
   { id:'conceptual-moray', name:'Kavramsal Müren', old_name:'Bilge Müren', category:'fish', rarity:'epic', target_metric:'cross_discipline_bridges_per_week', target_threshold:{min:1,unit:'bridges'}, check_window_days:7, grace_period_hours:72, loss_type:'fled', messages:{ warning:'⚠️ Kavramsal Müren\'in mağarası karanlıklaşıyor! Bu hafta disiplinler arası köprü kurulmadı.', lost:'🌊 Kavramsal Müren derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için iki farklı ders arasında en az 1 kavram köprüsü kur.' }},
   { id:'dialectic-ray', name:'Diyalektik Vatoz', old_name:'Sokratik Vatoz', category:'fish', rarity:'epic', target_metric:'socratic_hint_solutions_per_week', target_threshold:{min:2,unit:'solutions'}, check_window_days:7, grace_period_hours:72, loss_type:'fled', messages:{ warning:'⚠️ Diyalektik Vatoz\'un sorgulama akımları zayıflıyor! Sokratik ipucu modunda çözüm yapılmadı.', lost:'🌊 Diyalektik Vatoz derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için Sokratik ipucu modunda en az 2 soruyu sorgulayarak çöz.' }},
   { id:'epistemic-koi', name:'Epistemik Koi', old_name:'Ustalık Koi', category:'fish', rarity:'legendary', target_metric:'topics_with_mastery_above_80', target_threshold:{min:1,unit:'new_topics',mastery_threshold:0.80}, check_window_days:14, grace_period_hours:96, loss_type:'fled', messages:{ warning:'⚠️ Epistemik Koi\'nin dönüşümü duraksıyor! P(L) ≥ 0.80 eşiğine ulaşan yeni konu yok.', lost:'🌊 Epistemik Koi derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için P(L) değeri en yüksek konuyu çalışarak ustalık eşiğine taşı.' }},
   { id:'metacognitive-jelly', name:'Metabilişsel Medüz', old_name:'Berrak Denizanası', category:'fish', rarity:'legendary', target_metric:'calibration_accuracy_and_honest_confidence_rate', target_threshold:{min:75,unit:'percent'}, check_window_days:14, grace_period_hours:96, loss_type:'fled', messages:{ warning:'⚠️ Metabilişsel Medüz\'ün şeffaflığı bulanıklaşıyor! Kalibrasyon uyum skoru düşük.', lost:'🌊 Metabilişsel Medüz derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için quiz öncesi güven işaretlemelerini dürüstçe yap ve sonuçlarla karşılaştır.' }},
-  { id:'strategic-leviathan', name:'Stratejik Leviathan', old_name:'Leviathan', category:'fish', rarity:'legendary', target_metric:'study_streak_30plus_and_rarity_collection', target_threshold:{min_streak_days:30,min_unique_rarity_types:4}, check_window_days:30, grace_period_hours:120, loss_type:'fled', messages:{ warning:'⚠️ Stratejik Leviathan derinlerden sesleniyor! 30 gün seri ve 4 nadirlik hedefi tamamlanmadı.', lost:'🌊 Stratejik Leviathan derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için seriyi 30 güne çıkar ve 4 farklı nadirlikten canlı sahiplen.' }},
+  { id:'strategic-leviathan', name:'Stratejik Leviathan', old_name:'Leviathan', category:'fish', rarity:'legendary', target_metric:'study_streak_30plus_and_rarity_collection', target_threshold:{min_streak_days:14,min_unique_rarity_types:4}, check_window_days:30, grace_period_hours:120, loss_type:'fled', messages:{ warning:'⚠️ Stratejik Leviathan derinlerden sesleniyor! 14 gün seri ve 4 nadirlik hedefi tamamlanmadı.', lost:'🌊 Stratejik Leviathan derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için seriyi 14 güne çıkar ve 4 farklı nadirlikten canlı sahiplen.' }},
   { id:'consolidated-peak-fish', name:'Konsolide Zirve Balığı', old_name:'Altın Zirve', category:'fish', rarity:'legendary', target_metric:'exam_net_score_target_band', target_threshold:{min:85,unit:'percent_of_target_net'}, check_window_days:14, grace_period_hours:96, loss_type:'fled', messages:{ warning:'⚠️ Konsolide Zirve Balığı göç rotasından sapıyor! Deneme sınavlarında hedef net bandına ulaşılamadı.', lost:'🌊 Konsolide Zirve Balığı derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için bir deneme sınavı çöz ve hedef net bandının %85\'ine ulaş.' }},
   { id:'calcified-substrate', name:'Kalsifiye Substrat', old_name:'Temel Kayası', category:'coral', rarity:'common', target_metric:'fundamentals_prerequisite_completion_rate', target_threshold:{min:100,unit:'percent'}, check_window_days:14, grace_period_hours:48, loss_type:'withered', messages:{ warning:'⚠️ Kalsifiye Substrat\'ın mineral iskeleti zayıflıyor! Temel Kavramlar ön koşul tamamlama oranı %100 değil.', lost:'🪸 Kalsifiye Substrat soldu!', recovery_hint:'Onu geri kazanmak için Temel Kavramlar kümesindeki tüm eksik ön koşul konularını tamamla.' }},
   { id:'circadian-polyp', name:'Sirkadiyen Polip', old_name:'Rutin Dalı', category:'coral', rarity:'common', target_metric:'daily_plan_completion_rate', target_threshold:{min:60,unit:'percent'}, check_window_days:7, grace_period_hours:48, loss_type:'withered', messages:{ warning:'⚠️ Sirkadiyen Polip\'in akıntısı kesiliyor! Günlük plan tamamlama oranı %60\'ın altında.', lost:'🪸 Sirkadiyen Polip soldu!', recovery_hint:'Onu geri kazanmak için bugün planının en az %60\'ını tamamla.' }},
@@ -6275,8 +6344,190 @@ const CREATURE_STATE_MACHINES = [
   { id:'expressive-polyp', name:'Dışa Vurum Polipi', old_name:'Feynman Bahçesi', category:'coral', rarity:'epic', target_metric:'monthly_feynman_count_and_avg_score', target_threshold:{min_count:8,unit:'recordings_per_month',min_avg_score:60}, check_window_days:30, grace_period_hours:96, loss_type:'withered', messages:{ warning:'⚠️ Dışa Vurum Polipi\'nin kolonisi sönümleniyor! Bu ay yeterli Feynman anlatımı yapılmadı.', lost:'🪸 Dışa Vurum Polipi soldu!', recovery_hint:'Onu geri kazanmak için bu ay en az 8 Feynman anlatımı kaydet ve her birinde 60+ skor hedefle.' }},
   { id:'cognitive-reef', name:'Bilişsel Resif', old_name:'Bilgelik Resifi', category:'coral', rarity:'epic', target_metric:'concept_bridge_pairs_and_dag_depth', target_threshold:{min_bridge_pairs:3,min_dag_depth:2}, check_window_days:14, grace_period_hours:72, loss_type:'withered', messages:{ warning:'⚠️ Bilişsel Resif\'in bağlantı ağı zayıflıyor! Kavram köprüleri ve DAG derinliği yetersiz.', lost:'🪸 Bilişsel Resif soldu!', recovery_hint:'Onu geri kazanmak için en az 3 konu çifti arasında kavram köprüsü kur ve DAG\'de 2 seviye derinliğe in.' }},
   { id:'bio-pearl-reef', name:'Biyo-İnci Resifi', old_name:'İnci Resifi', category:'coral', rarity:'legendary', target_metric:'top3_hardest_topics_mastery', target_threshold:{min_topics_at_mastery:3,mastery_threshold:0.80}, check_window_days:30, grace_period_hours:120, loss_type:'withered', messages:{ warning:'⚠️ Biyo-İnci Resifi\'nin katmanları inceliyor! En zor 3 konuda ustalık eşiği korunamadı.', lost:'🪸 Biyo-İnci Resifi soldu!', recovery_hint:'Onu geri kazanmak için en zor 3 konuyu çalışarak her birinde P(L) ≥ 0.80 eşiğine ulaş.' }},
-  { id:'cognitive-peak-crown', name:'Bilişsel Zirve Tacı', old_name:'Zirve Tacı', category:'coral', rarity:'legendary', target_metric:'ninety_day_plan_adherence', target_threshold:{min_adherence_days:90,unit:'days',min_completion_rate:70}, check_window_days:90, grace_period_hours:168, loss_type:'withered', messages:{ warning:'⚠️ Bilişsel Zirve Tacı ışığını kaybediyor! 90 günlük plan bağlılığı yetersiz.', lost:'🪸 Bilişsel Zirve Tacı soldu!', recovery_hint:'Onu geri kazanmak için 90 günlük planını oluştur ve her gün %70+ tamamlama oranıyla ilerle.' }}
+  { id:'cognitive-peak-crown', name:'Bilişsel Zirve Tacı', old_name:'Zirve Tacı', category:'coral', rarity:'legendary', target_metric:'ninety_day_plan_adherence', target_threshold:{min_adherence_days:21,unit:'days',min_completion_rate:70}, check_window_days:90, grace_period_hours:168, loss_type:'withered', messages:{ warning:'⚠️ Bilişsel Zirve Tacı ışığını kaybediyor! 21 günlük plan bağlılığı yetersiz.', lost:'🪸 Bilişsel Zirve Tacı soldu!', recovery_hint:'Onu geri kazanmak için planını oluştur ve 21 gün boyunca her gün %70+ tamamlama oranıyla ilerle.' }}
 ];
+
+// Her canlı için adım adım rehber: ⓘ butonuna basınca bu adımlar modalde gösterilir.
+const CREATURE_HOW_TO = {
+  'circadian-clownfish': [
+    'Zamanlayıcı sayfasını aç ve Pomodoro odak modunu başlat.',
+    'Bir oturum 25 dakikadır; süre dolunca otomatik kaydedilir (1 dk = 1 İnci).',
+    'Haftada en az 5 farklı gün bu ritmi koru; günde ortalama 25 dk odak yeter.',
+  ],
+  'pomodoro-perch': [
+    'Zamanlayıcı sayfasında bugün 2 Pomodoro oturumu bitir.',
+    'Oturum, süresi dolduğunda otomatik kaydedilir — yarım bırakma.',
+  ],
+  'neuron-sardine': [
+    'Çalış sayfasında bir konu seç ve quizini çöz.',
+    'Quiz sonunda tekrar kalitesini 3-5 arası puanla (dürüst ol).',
+    'Ortalama kalite %60+ (SM-2 kalite 3+) olsun ve gecikmiş tekrar bırakma.',
+  ],
+  'activation-angel': [
+    'Yol Haritası sayfasından bu hafta hiç girmediğin bir konu seç.',
+    'Konunun quizini başlat — ilk quiz onu "yeni başlanan konu" yapar.',
+  ],
+  'sync-rabbit': [
+    'Öğrenci AI sekmesini aç.',
+    'Bir konuyu kendi cümlelerinle 60+ karakter anlat (Feynman yöntemi).',
+    'Her anlatım bir etkileşim sayılır; haftada 2 etkileşim yeter.',
+  ],
+  'hypoxic-diver': [
+    'Zamanlayıcıda en az 45 dakikalık tek bir odak oturumu ayarla.',
+    'Oturumu bölmeden bitir — süre dolunca otomatik kaydedilir.',
+  ],
+  'anomaly-bubble': [
+    'Quizlerde yaptığın yanlışlar Yanlış Soru Defteri\'ne otomatik kaydedilir.',
+    'Bu hafta 3 yanlış cevap biriktir ve defterde analiz et.',
+  ],
+  'acoustic-parrotfish': [
+    'Öğrenci AI sohbetinde 2 ayrı Feynman anlatımı yaz (60+ karakter).',
+    'Detaylı, örnekli anlat — AI skoru yüksekse İstiridye de kazanırsın.',
+  ],
+  'marathon-grouper': [
+    'Her gün en az bir çalışma eylemi yap: görev tamamla, quiz çöz veya Pomodoro bitir.',
+    'Seri 3 güne ulaşınca Formda olur; bir günü boş bırakma.',
+    'Mağazadan "Seri Dondurucu" alırsan bir gün kaçsa bile seri korunur.',
+  ],
+  'acceleration-crane': [
+    'Quiz sayfasından herhangi bir konuda 1 quiz çöz.',
+    'Quiz oturumları otomatik olarak "zaman baskılı" sayılır.',
+  ],
+  'vector-lionfish': [
+    'Çözdüğün konularda toplam doğruluk oranın %80 üstünde kalsın.',
+    'Zayıf konularda önce temel kavramlar quizini çözüp doğruluğu yükselt.',
+  ],
+  'conceptual-moray': [
+    'İki farklı derste quiz çöz (örn. Matematik + Biyoloji).',
+    'Her yeni ders çifti bir kavram köprüsü sayılır.',
+  ],
+  'dialectic-ray': [
+    'Öğrenci AI sohbetinin üstündeki mod sekmelerinden "Sorgulayıcı Dedektif (1.5×)" veya "Şüpheci Sıra Arkadaşı (2×)" seç.',
+    'Bu mod açıkken 2 quiz çöz.',
+  ],
+  'epistemic-koi': [
+    'Bir konunun quizlerini yüksek doğrulukla çöz.',
+    'Konu ustalığı %80\'e ulaşınca yeni ustalık konusu sayılır.',
+  ],
+  'metacognitive-jelly': [
+    'Quiz sırasındaki güven işaretlemelerini dürüstçe yap.',
+    'Tahminlerin sonuçlarınla örtüşsün: kalibrasyon uyum skoru %75+ olsun.',
+  ],
+  'strategic-leviathan': [
+    'Seri: 14 gün üst üste her gün en az bir çalışma eylemi yap.',
+    'Koleksiyon: 4 farklı nadirlikte (Sıradan, Nadir, Epik, Efsanevi) canlı sahiplen.',
+    'Odak oturumları ve İstiridye sandıkları yeni canlı kazandırır.',
+  ],
+  'consolidated-peak-fish': [
+    'Bu hafta quiz çöz ve toplam doğruluk ortalamasını %85\'in üstünde tut.',
+    'Kolay konulardan başlayarak isabeti yükselt.',
+  ],
+  'calcified-substrate': [
+    'Yol Haritası → TYT Matematik, Türkçe ve Fizik\'in ilk konularını çöz.',
+    'Her birinin quizinde ≥%70 doğruluk elde et (3 temel konu).',
+  ],
+  'circadian-polyp': [
+    'Planlayıcıda bugüne görev ekle.',
+    'Bugünün görevlerinin en az %60\'ını "Tamamlandı" işaretle.',
+  ],
+  'cellular-sponge': [
+    'Planlayıcıya bu hafta toplam 5 görev ekle (gün dağılımı serbest).',
+    'Görev eklemek yeterli — tamamlamak şart değil.',
+  ],
+  'neural-anemone': [
+    'Zamanlayıcıda bu hafta en az 1 odak oturumunu baştan sona bitir.',
+    'Oturum sırasında sıfırlama yapma — kesintisiz oturum onu besler.',
+  ],
+  'synaptic-reef': [
+    'Çalış sayfasındaki bekleyen SM-2 tekrarlarını geciktirmeden tamamla.',
+    'Kalite puanını 3-5 arasında dürüstçe ver; ortalama kalite %60+ kalsın.',
+  ],
+  'expressive-polyp': [
+    'Öğrenci AI\'da bu ay 8 Feynman anlatımı yap (60+ karakter).',
+    'Anlatımların ortalama Feynman skoru 60+ olsun: örnek ver, adım adım anlat.',
+  ],
+  'cognitive-reef': [
+    '3 farklı derste quiz çöz — 3 ders, 3 köprü çifti demek.',
+    'Farklı dersler öğrenme ağının derinliğini de artırır.',
+  ],
+  'bio-pearl-reef': [
+    '3 konuda %80 ustalık (P(L) ≥ 0.80) hedefle.',
+    'Her konuda quizlerini yüksek doğrulukla çöz, ustalığı koru.',
+  ],
+  'cognitive-peak-crown': [
+    'Planlayıcıda 21 gün boyunca her gün görev planla.',
+    'Her gün o günün görevlerinin %70\'ini tamamla.',
+  ],
+};
+
+function openCreatureHowTo(creatureId) {
+  const creature = CREATURE_STATE_MACHINES.find(function (c) { return c.id === creatureId; });
+  if (!creature) return;
+  const info = getCreatureHealthInfo(creature);
+  const steps = CREATURE_HOW_TO[creature.id] || [];
+  const stateIcon = info.state === 'HEALTHY' ? '💚' : info.state === 'STRESTE' ? '⚠️' : (creature.loss_type === 'fled' ? '🌊' : '🪸');
+  const stateLabel = info.state === 'HEALTHY' ? 'Formda' : info.state === 'STRESTE' ? 'Streste' : 'Kayıp';
+
+  let backdrop = document.getElementById('ecoHowtoBackdrop');
+  if (!backdrop) {
+    backdrop = document.createElement('div');
+    backdrop.id = 'ecoHowtoBackdrop';
+    backdrop.className = 'eco-howto-backdrop';
+    document.body.appendChild(backdrop);
+  }
+  backdrop.innerHTML =
+    '<div class="eco-howto-modal">' +
+      '<div class="eco-howto-header">' +
+        '<span class="eco-card-icon">' + stateIcon + '</span>' +
+        '<div class="eco-howto-title"><strong>' + creature.name + '</strong><span>' + creature.old_name + '</span></div>' +
+        '<button type="button" class="eco-howto-close" aria-label="Kapat">✕</button>' +
+      '</div>' +
+      '<div class="eco-req">' +
+        '<div class="eco-req-head">' +
+          '<span class="eco-req-label">' + info.requirement + '</span>' +
+          '<span class="eco-req-value">' + info.currentText + ' <span class="eco-req-sep">/</span> ' + info.targetText + '</span>' +
+        '</div>' +
+        '<div class="eco-req-bar"><div class="eco-req-fill eco-req-fill-' + info.state.toLowerCase() + '" style="width:' + Math.max(0, Math.min(100, info.health)) + '%"></div></div>' +
+        '<span class="eco-req-status">' + (info.state === 'HEALTHY' ? '✅ İhtiyacı karşılandı' : 'Sağlık: %' + info.health) + '</span>' +
+      '</div>' +
+      '<h4 class="eco-howto-heading">İhtiyacını nasıl karşılarsın?</h4>' +
+      '<ul class="eco-howto-steps">' +
+        steps.map(function (s) { return '<li>' + s + '</li>'; }).join('') +
+      '</ul>' +
+      (info.state !== 'HEALTHY'
+        ? '<div class="eco-card-recovery">💡 ' + creature.messages.recovery_hint + '</div>'
+        : '<div class="eco-howto-ok">💚 Şu an Formda — rutinini korumaya devam et!</div>') +
+    '</div>';
+  backdrop.style.display = 'flex';
+}
+
+function closeCreatureHowTo() {
+  const backdrop = document.getElementById('ecoHowtoBackdrop');
+  if (backdrop) backdrop.style.display = 'none';
+}
+
+// ⓘ butonları ve modal kapatma için tek seferlik delege edilmiş dinleyici.
+if (!document.__ecoHowtoBound) {
+  document.__ecoHowtoBound = true;
+  document.addEventListener('click', function (e) {
+    const btn = e.target && e.target.closest ? e.target.closest('.eco-howto-btn') : null;
+    if (btn) {
+      openCreatureHowTo(btn.getAttribute('data-eco-howto'));
+      return;
+    }
+    const close = e.target && e.target.closest ? e.target.closest('.eco-howto-close') : null;
+    if (close) {
+      closeCreatureHowTo();
+      return;
+    }
+    if (e.target && e.target.classList && e.target.classList.contains('eco-howto-backdrop')) {
+      closeCreatureHowTo();
+    }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeCreatureHowTo();
+  });
+}
 
 const ECOSYSTEM_STORAGE_KEY = 'archie.ecosystem.states';
 
@@ -6315,8 +6566,14 @@ function getMetricValue(metricKey) {
       return { daysActive: recentDays.size, avgMinutesPerDay: recentDays.size > 0 ? totalMins / recentDays.size : 0 };
     }
     case 'completed_pomodoro_sessions_per_day': {
-      const tp = readStorage(STORAGE_KEYS.timerPomodoro, {});
-      return { sessionCount: tp.sessionCount || 0 };
+      const log = getFocusLog();
+      const sessionsToday = log.filter(function(e) {
+        if (!e || !e.t) return false;
+        const d = new Date(e.t);
+        const dk = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        return dk === todayKey && (Number(e.minutes) || 0) >= 20;
+      }).length;
+      return { sessionCount: sessionsToday };
     }
     case 'sm2_review_success_rate': {
       const reviews = readStorage(STORAGE_KEYS.reviews, {});
@@ -6324,17 +6581,19 @@ function getMetricValue(metricKey) {
       Object.values(reviews).forEach(function(r) {
         total++;
         if (r.dueDate && new Date(r.dueDate) < new Date()) overdue++;
-        if (r.quality) qualitySum += r.quality;
+        // quality kaydedilmiyorsa easinessFactor kalite vekili olarak kullanılır (0-5 ölçeği).
+        qualitySum += r.quality != null ? Number(r.quality) : Math.max(0, Math.min(5, ((Number(r.easinessFactor) - 1.3) / 1.2) * 5));
       });
       return { total: total, overdue: overdue, avgQuality: total > 0 ? qualitySum / total : 0 };
     }
     case 'new_topics_started_per_week': {
-      const progress = getProgress();
-      let newTopics = 0;
-      Object.values(progress).forEach(function(p) {
-        if (p.firstAttemptAt && new Date(p.firstAttemptAt) >= weekAgo) newTopics++;
+      // firstAttemptAt saklanmadığı için bu hafta ilk kez quizlenen konular sayılır.
+      const history = readStorage(STORAGE_KEYS.quizHistory, []);
+      const seen = new Set();
+      history.forEach(function(e) {
+        if (e && e.topicId && e.timestamp && new Date(e.timestamp) >= weekAgo) seen.add(e.topicId);
       });
-      return { count: newTopics };
+      return { count: seen.size };
     }
     case 'feynman_or_student_ai_interactions_per_week': {
       const log = readStorage(STORAGE_KEYS.feynmanLog, []);
@@ -6348,7 +6607,7 @@ function getMetricValue(metricKey) {
     }
     case 'error_journal_entries_per_week': {
       const wb = getWrongBook();
-      const recent = wb.filter(function(e) { return e.addedAt && new Date(e.addedAt) >= weekAgo; });
+      const recent = wb.filter(function(e) { const ts = e.addedAt || e.firstAt; return ts && new Date(ts) >= weekAgo; });
       return { count: recent.length };
     }
     case 'feynman_voice_recordings_per_week': {
@@ -6361,7 +6620,7 @@ function getMetricValue(metricKey) {
     }
     case 'timed_quiz_sessions_per_week': {
       const history = readStorage(STORAGE_KEYS.quizHistory, []);
-      const timed = history.filter(function(e) { return e.timestamp >= weekAgo && e.timed; });
+      const timed = history.filter(function(e) { return e.timestamp && new Date(e.timestamp) >= weekAgo && e.timed; });
       return { count: timed.length };
     }
     case 'prerequisite_chain_compliance_rate': {
@@ -6377,15 +6636,20 @@ function getMetricValue(metricKey) {
     }
     case 'cross_discipline_bridges_per_week': {
       const progress = getProgress();
+      const subjectById = new Map();
+      getAllTopics().forEach(function(t) { subjectById.set(t.id, t.subject); });
       const subjects = new Set();
-      Object.values(progress).forEach(function(p) {
-        if (p.subject && p.total > 0) subjects.add(p.subject);
+      Object.entries(progress).forEach(function([id, p]) {
+        if (p.total > 0) {
+          const subj = subjectById.get(id);
+          if (subj) subjects.add(subj);
+        }
       });
       return { bridgeCount: Math.max(0, subjects.size - 1) };
     }
     case 'socratic_hint_solutions_per_week': {
       const history = readStorage(STORAGE_KEYS.quizHistory, []);
-      const socratic = history.filter(function(e) { return e.timestamp >= weekAgo && e.socratic; });
+      const socratic = history.filter(function(e) { return e.timestamp && new Date(e.timestamp) >= weekAgo && e.socratic; });
       return { count: socratic.length };
     }
     case 'topics_with_mastery_above_80': {
@@ -6411,14 +6675,19 @@ function getMetricValue(metricKey) {
     }
     case 'exam_net_score_target_band': {
       const history = readStorage(STORAGE_KEYS.quizHistory, []);
-      const recent = history.filter(function(e) { return e.timestamp >= weekAgo; });
+      const recent = history.filter(function(e) { return e.timestamp && new Date(e.timestamp) >= weekAgo; });
       if (recent.length === 0) return { rate: 0 };
       const avgAccuracy = recent.reduce(function(s, e) { return s + (e.correct / e.total) * 100; }, 0) / recent.length;
       return { rate: avgAccuracy };
     }
     case 'fundamentals_prerequisite_completion_rate': {
       const progress = getProgress();
-      const fundamentalTopics = ['tyt-mat-temel-kavramlar', 'tyt-turkce-sozcuk-anlami', 'tyt-fizik-temel-kavramlar'];
+      // Temel konular müfredattan dinamik seçilir: TYT Matematik, Türkçe, Fizik ilk konular.
+      const fundamentalTopics = [];
+      ['Matematik', 'Türkçe', 'Fizik'].forEach(function(subj) {
+        const list = CURRICULUM.tyt && CURRICULUM.tyt[subj];
+        if (list && list[0] && list[0].id) fundamentalTopics.push(list[0].id);
+      });
       let completed = 0;
       fundamentalTopics.forEach(function(id) {
         if (progress[id] && progress[id].total > 0 && (progress[id].correct / progress[id].total) >= 0.7) completed++;
@@ -6435,8 +6704,9 @@ function getMetricValue(metricKey) {
     case 'weekly_planned_tasks_and_planner_usage_rate': {
       const tasks = getTasks();
       let total = 0;
-      Object.values(tasks).forEach(function(dayTasks) {
-        total += dayTasks.length;
+      Object.entries(tasks).forEach(function([dayKey, dayTasks]) {
+        const keyTime = new Date(dayKey).getTime();
+        if (keyTime >= weekAgo) total += Array.isArray(dayTasks) ? dayTasks.length : 0;
       });
       return { count: total };
     }
@@ -6444,7 +6714,7 @@ function getMetricValue(metricKey) {
       const log = getFocusLog();
       const recent = log.filter(function(e) { return e.t >= weekAgo; });
       const interruptions = recent.filter(function(e) { return e.interrupted; }).length;
-      return { avgInterruptions: recent.length > 0 ? interruptions / recent.length : 0 };
+      return { avgInterruptions: recent.length > 0 ? interruptions / recent.length : 0, sessionCount: recent.length };
     }
     case 'sm2_overdue_cards_and_avg_quality': {
       const reviews = readStorage(STORAGE_KEYS.reviews, {});
@@ -6452,9 +6722,9 @@ function getMetricValue(metricKey) {
       Object.values(reviews).forEach(function(r) {
         total++;
         if (r.dueDate && new Date(r.dueDate) < new Date()) overdue++;
-        if (r.quality) qualitySum += r.quality;
+        qualitySum += r.quality != null ? Number(r.quality) : Math.max(0, Math.min(5, ((Number(r.easinessFactor) - 1.3) / 1.2) * 5));
       });
-      return { overdue: overdue, avgQuality: total > 0 ? qualitySum / total : 0 };
+      return { overdue: overdue, avgQuality: total > 0 ? qualitySum / total : 0, total: total };
     }
     case 'monthly_feynman_count_and_avg_score': {
       const log = readStorage(STORAGE_KEYS.feynmanLog, []);
@@ -6463,13 +6733,19 @@ function getMetricValue(metricKey) {
     }
     case 'concept_bridge_pairs_and_dag_depth': {
       const progress = getProgress();
+      const subjectById = new Map();
+      getAllTopics().forEach(function(t) { subjectById.set(t.id, t.subject); });
       const subjects = new Set();
-      let depth = 0;
-      Object.values(progress).forEach(function(p) {
-        if (p.subject && p.total > 0) subjects.add(p.subject);
-        if (p.depth) depth = Math.max(depth, p.depth);
+      Object.entries(progress).forEach(function([id, p]) {
+        if (p.total > 0) {
+          const subj = subjectById.get(id);
+          if (subj) subjects.add(subj);
+        }
       });
-      return { bridgePairs: Math.max(0, subjects.size - 1), depth: depth };
+      // DAG derinliği veri şemasında yok: farklı ders sayısına göre
+      // öğrenme ağının genişliği derinlik vekili olarak kullanılır.
+      const depth = subjects.size >= 2 ? 2 : subjects.size === 1 ? 1 : 0;
+      return { bridgePairs: (subjects.size * (subjects.size - 1)) / 2, depth: depth };
     }
     case 'top3_hardest_topics_mastery': {
       const progress = getProgress();
@@ -6498,7 +6774,19 @@ function getMetricValue(metricKey) {
   }
 }
 
-function evaluateCreatureState(creature) {
+function pctOf(cur, target) {
+  if (!(target > 0)) return cur > 0 ? 100 : 0;
+  return Math.max(0, Math.min(100, (cur / target) * 100));
+}
+
+function deficitHealth(deficit, perUnit) {
+  return deficit === 0 ? 100 : Math.max(0, 100 - deficit * perUnit);
+}
+
+// Her canlının ihtiyacını gerçek verilerden hesaplar: health (0-100), güncel
+// değer, hedef ve gereksinim metni. Kullanıcı ihtiyacı karşıladığında health
+// 100'e ulaşır ve canlı HEALTHY'ye döner (grace/state makinesiyle).
+function getCreatureHealthInfo(creature) {
   const states = getCreatureStates();
   const entry = states[creature.id] || { state: 'HEALTHY', lastChecked: new Date().toISOString(), graceStartedAt: null };
   const now = Date.now();
@@ -6507,88 +6795,257 @@ function evaluateCreatureState(creature) {
   const metric = getMetricValue(creature.target_metric);
   const threshold = creature.target_threshold;
   let isHealthy = false;
+  let health = 0;
+  let currentText = '0';
+  let targetText = '0';
+  let requirement = 'Gereksinim';
 
   switch (creature.target_metric) {
-    case 'pomodoro_focus_minutes_per_day':
-      isHealthy = metric.daysActive >= (threshold.days_per_week || 5) && metric.avgMinutesPerDay >= (threshold.min || 25);
+    case 'pomodoro_focus_minutes_per_day': {
+      const min = threshold.min || 25;
+      const daysNeeded = threshold.days_per_week || 5;
+      isHealthy = metric.daysActive >= daysNeeded && metric.avgMinutesPerDay >= min;
+      health = Math.min(pctOf(metric.avgMinutesPerDay, min), pctOf(metric.daysActive, daysNeeded));
+      requirement = 'Odak ritmi';
+      currentText = `${metric.daysActive} gün · ${Math.round(metric.avgMinutesPerDay)} dk/gün`;
+      targetText = `${daysNeeded} gün · ${min} dk/gün`;
       break;
-    case 'completed_pomodoro_sessions_per_day':
-      isHealthy = metric.sessionCount >= (threshold.min || 2);
+    }
+    case 'completed_pomodoro_sessions_per_day': {
+      const min = threshold.min || 2;
+      isHealthy = metric.sessionCount >= min;
+      health = pctOf(metric.sessionCount, min);
+      requirement = 'Bugün tamamlanan Pomodoro';
+      currentText = `${metric.sessionCount} oturum`;
+      targetText = `${min} oturum`;
       break;
-    case 'sm2_review_success_rate':
-      isHealthy = metric.overdue === 0 && (metric.total === 0 || (metric.avgQuality >= 3));
+    }
+    case 'sm2_review_success_rate': {
+      isHealthy = metric.overdue === 0 && metric.total > 0 && metric.avgQuality >= 3;
+      health = metric.overdue > 0
+        ? deficitHealth(metric.overdue, 20)
+        : (metric.total > 0 ? pctOf(metric.avgQuality, 3) : 0);
+      requirement = 'SM-2 tekrar başarı oranı';
+      currentText = `${Math.round(metric.avgQuality * 20)}% · ${metric.overdue} gecikme`;
+      targetText = '70%+ · 0 gecikme';
       break;
-    case 'new_topics_started_per_week':
-      isHealthy = metric.count >= (threshold.min || 1);
+    }
+    case 'new_topics_started_per_week': {
+      const min = threshold.min || 1;
+      isHealthy = metric.count >= min;
+      health = pctOf(metric.count, min);
+      requirement = 'Bu hafta başlanan yeni konu';
+      currentText = `${metric.count} konu`;
+      targetText = `${min} konu`;
       break;
-    case 'feynman_or_student_ai_interactions_per_week':
-      isHealthy = metric.count >= (threshold.min || 2);
+    }
+    case 'feynman_or_student_ai_interactions_per_week': {
+      const min = threshold.min || 2;
+      isHealthy = metric.count >= min;
+      health = pctOf(metric.count, min);
+      requirement = 'Bu hafta Feynman/AI etkileşimi';
+      currentText = `${metric.count} etkileşim`;
+      targetText = `${min} etkileşim`;
       break;
-    case 'deep_study_sessions_per_week':
-      isHealthy = metric.count >= (threshold.min || 1);
+    }
+    case 'deep_study_sessions_per_week': {
+      const min = threshold.min || 1;
+      isHealthy = metric.count >= min;
+      health = pctOf(metric.count, min);
+      requirement = 'Bu hafta 45+ dk derin çalışma';
+      currentText = `${metric.count} oturum`;
+      targetText = `${min} oturum`;
       break;
-    case 'error_journal_entries_per_week':
-      isHealthy = metric.count >= (threshold.min || 3);
+    }
+    case 'error_journal_entries_per_week': {
+      const min = threshold.min || 3;
+      isHealthy = metric.count >= min;
+      health = pctOf(metric.count, min);
+      requirement = 'Bu hafta hata kaydı';
+      currentText = `${metric.count} hata`;
+      targetText = `${min} hata`;
       break;
-    case 'feynman_voice_recordings_per_week':
-      isHealthy = metric.count >= (threshold.min || 2);
+    }
+    case 'feynman_voice_recordings_per_week': {
+      const min = threshold.min || 2;
+      isHealthy = metric.count >= min;
+      health = pctOf(metric.count, min);
+      requirement = 'Bu hafta sesli anlatım';
+      currentText = `${metric.count} kayıt`;
+      targetText = `${min} kayıt`;
       break;
-    case 'study_streak_days':
-      isHealthy = metric.streak >= (threshold.min || 7);
+    }
+    case 'study_streak_days': {
+      const min = threshold.min || 7;
+      isHealthy = metric.streak >= min;
+      health = pctOf(metric.streak, min);
+      requirement = 'Çalışma serisi';
+      currentText = `${metric.streak} gün`;
+      targetText = `${min} gün`;
       break;
-    case 'timed_quiz_sessions_per_week':
-      isHealthy = metric.count >= (threshold.min || 1);
+    }
+    case 'timed_quiz_sessions_per_week': {
+      const min = threshold.min || 1;
+      isHealthy = metric.count >= min;
+      health = pctOf(metric.count, min);
+      requirement = 'Bu hafta zaman baskılı quiz';
+      currentText = `${metric.count} quiz`;
+      targetText = `${min} quiz`;
       break;
-    case 'prerequisite_chain_compliance_rate':
-      isHealthy = metric.rate >= (threshold.min || 80);
+    }
+    case 'prerequisite_chain_compliance_rate': {
+      const min = threshold.min || 80;
+      isHealthy = metric.rate >= min;
+      health = pctOf(metric.rate, min);
+      requirement = 'Ön koşul zinciri uyumu';
+      currentText = `${Math.round(metric.rate)}%`;
+      targetText = `${min}%`;
       break;
-    case 'cross_discipline_bridges_per_week':
-      isHealthy = metric.bridgeCount >= (threshold.min || 1);
+    }
+    case 'cross_discipline_bridges_per_week': {
+      const min = threshold.min || 1;
+      isHealthy = metric.bridgeCount >= min;
+      health = pctOf(metric.bridgeCount, min);
+      requirement = 'Dersler arası köprü';
+      currentText = `${metric.bridgeCount} köprü`;
+      targetText = `${min} köprü`;
       break;
-    case 'socratic_hint_solutions_per_week':
-      isHealthy = metric.count >= (threshold.min || 2);
+    }
+    case 'socratic_hint_solutions_per_week': {
+      const min = threshold.min || 2;
+      isHealthy = metric.count >= min;
+      health = pctOf(metric.count, min);
+      requirement = 'Bu hafta Sokratik çözüm';
+      currentText = `${metric.count} çözüm`;
+      targetText = `${min} çözüm`;
       break;
-    case 'topics_with_mastery_above_80':
-      isHealthy = metric.count >= (threshold.min || 1);
+    }
+    case 'topics_with_mastery_above_80': {
+      const min = threshold.min || 1;
+      isHealthy = metric.count >= min;
+      health = pctOf(metric.count, min);
+      requirement = 'Ustalık konusu (P(L) ≥ 0.80)';
+      currentText = `${metric.count} konu`;
+      targetText = `${min} konu`;
       break;
-    case 'calibration_accuracy_and_honest_confidence_rate':
-      isHealthy = metric.score >= (threshold.min || 75);
+    }
+    case 'calibration_accuracy_and_honest_confidence_rate': {
+      const min = threshold.min || 75;
+      isHealthy = metric.score >= min;
+      health = pctOf(metric.score, min);
+      requirement = 'Kalibrasyon uyum skoru';
+      currentText = `${Math.round(metric.score)}%`;
+      targetText = `${min}%`;
       break;
-    case 'study_streak_30plus_and_rarity_collection':
-      isHealthy = metric.streak >= (threshold.min_streak_days || 30) && metric.rarityTypes >= (threshold.min_unique_rarity_types || 4);
+    }
+    case 'study_streak_30plus_and_rarity_collection': {
+      const minStreak = threshold.min_streak_days || 30;
+      const minRarities = threshold.min_unique_rarity_types || 4;
+      isHealthy = metric.streak >= minStreak && metric.rarityTypes >= minRarities;
+      health = Math.min(pctOf(metric.streak, minStreak), pctOf(metric.rarityTypes, minRarities));
+      requirement = 'Seri + nadirlik koleksiyonu';
+      currentText = `${metric.streak} gün · ${metric.rarityTypes} nadirlik`;
+      targetText = `${minStreak} gün · ${minRarities} nadirlik`;
       break;
-    case 'exam_net_score_target_band':
-      isHealthy = metric.rate >= (threshold.min || 85);
+    }
+    case 'exam_net_score_target_band': {
+      const min = threshold.min || 85;
+      isHealthy = metric.rate >= min;
+      health = pctOf(metric.rate, min);
+      requirement = 'Deneme hedef net bandı';
+      currentText = `${Math.round(metric.rate)}%`;
+      targetText = `${min}%`;
       break;
-    case 'fundamentals_prerequisite_completion_rate':
-      isHealthy = metric.rate >= (threshold.min || 100);
+    }
+    case 'fundamentals_prerequisite_completion_rate': {
+      const min = threshold.min || 100;
+      isHealthy = metric.rate >= min;
+      health = pctOf(metric.rate, min);
+      requirement = 'Temel kavramlar ön koşulu';
+      currentText = `${Math.round(metric.rate)}%`;
+      targetText = `${min}%`;
       break;
-    case 'daily_plan_completion_rate':
-      isHealthy = metric.rate >= (threshold.min || 60);
+    }
+    case 'daily_plan_completion_rate': {
+      const min = threshold.min || 60;
+      isHealthy = metric.rate >= min;
+      health = pctOf(metric.rate, min);
+      requirement = 'Bugünün plan tamamlama oranı';
+      currentText = `${Math.round(metric.rate)}%`;
+      targetText = `${min}%+`;
       break;
-    case 'weekly_planned_tasks_and_planner_usage_rate':
-      isHealthy = metric.count >= (threshold.min || 5);
+    }
+    case 'weekly_planned_tasks_and_planner_usage_rate': {
+      const min = threshold.min || 5;
+      isHealthy = metric.count >= min;
+      health = pctOf(metric.count, min);
+      requirement = 'Bu hafta planlanan görev';
+      currentText = `${metric.count} görev`;
+      targetText = `${min} görev`;
       break;
-    case 'distraction_interruptions_per_focus_session':
-      isHealthy = metric.avgInterruptions <= (threshold.max || 0);
+    }
+    case 'distraction_interruptions_per_focus_session': {
+      const max = threshold.max != null ? threshold.max : 0;
+      isHealthy = metric.sessionCount > 0 && metric.avgInterruptions <= max;
+      health = metric.sessionCount === 0 ? 0 : deficitHealth(metric.avgInterruptions, 100);
+      requirement = 'Odak kesintisi oranı';
+      currentText = `${metric.avgInterruptions.toFixed(1)} kesinti/oturum`;
+      targetText = `${max} kesinti`;
       break;
-    case 'sm2_overdue_cards_and_avg_quality':
-      isHealthy = metric.overdue === 0 && metric.avgQuality >= (threshold.min_avg_quality || 3);
+    }
+    case 'sm2_overdue_cards_and_avg_quality': {
+      const minQuality = threshold.min_avg_quality || 3;
+      isHealthy = metric.overdue === 0 && metric.total > 0 && metric.avgQuality >= minQuality;
+      health = metric.overdue > 0
+        ? deficitHealth(metric.overdue, 20)
+        : (metric.total > 0 ? pctOf(metric.avgQuality, minQuality) : 0);
+      requirement = 'Gecikmiş tekrar + kalite';
+      currentText = `${metric.overdue} gecikme · ${Math.round(metric.avgQuality * 20)}% kalite`;
+      targetText = '0 gecikme · 60%+ kalite';
       break;
-    case 'monthly_feynman_count_and_avg_score':
-      isHealthy = metric.count >= (threshold.min_count || 8) && metric.avgScore >= (threshold.min_avg_score || 60);
+    }
+    case 'monthly_feynman_count_and_avg_score': {
+      const minCount = threshold.min_count || 8;
+      const minScore = threshold.min_avg_score || 60;
+      isHealthy = metric.count >= minCount && metric.avgScore >= minScore;
+      health = Math.min(pctOf(metric.count, minCount), pctOf(metric.avgScore, minScore));
+      requirement = 'Bu ay Feynman anlatımı';
+      currentText = `${metric.count} kayıt · ${Math.round(metric.avgScore)} skor`;
+      targetText = `${minCount} kayıt · ${minScore}+ skor`;
       break;
-    case 'concept_bridge_pairs_and_dag_depth':
-      isHealthy = metric.bridgePairs >= (threshold.min_bridge_pairs || 3) && metric.depth >= (threshold.min_dag_depth || 2);
+    }
+    case 'concept_bridge_pairs_and_dag_depth': {
+      const minPairs = threshold.min_bridge_pairs || 3;
+      const minDepth = threshold.min_dag_depth || 2;
+      isHealthy = metric.bridgePairs >= minPairs && metric.depth >= minDepth;
+      health = Math.min(pctOf(metric.bridgePairs, minPairs), pctOf(metric.depth, minDepth));
+      requirement = 'Kavram köprüleri + DAG derinliği';
+      currentText = `${metric.bridgePairs} köprü · derinlik ${metric.depth}`;
+      targetText = `${minPairs} köprü · derinlik ${minDepth}`;
       break;
-    case 'top3_hardest_topics_mastery':
-      isHealthy = metric.count >= (threshold.min_topics_at_mastery || 3);
+    }
+    case 'top3_hardest_topics_mastery': {
+      const min = threshold.min_topics_at_mastery || 3;
+      isHealthy = metric.count >= min;
+      health = pctOf(metric.count, min);
+      requirement = 'Zor konularda ustalık (P(L) ≥ 0.80)';
+      currentText = `${metric.count} konu`;
+      targetText = `${min} konu`;
       break;
-    case 'ninety_day_plan_adherence':
-      isHealthy = metric.adherenceDays >= (threshold.min_adherence_days || 90) && metric.completionRate >= (threshold.min_completion_rate || 70);
+    }
+    case 'ninety_day_plan_adherence': {
+      const minDays = threshold.min_adherence_days || 90;
+      const minRate = threshold.min_completion_rate || 70;
+      isHealthy = metric.adherenceDays >= minDays && metric.completionRate >= minRate;
+      health = Math.min(pctOf(metric.adherenceDays, minDays), pctOf(metric.completionRate, minRate));
+      requirement = '90 günlük plan bağlılığı';
+      currentText = `${metric.adherenceDays} gün · ${Math.round(metric.completionRate)}%`;
+      targetText = `${minDays} gün · ${minRate}%+`;
       break;
+    }
     default:
       isHealthy = true;
+      health = 100;
   }
 
   let newState = entry.state;
@@ -6610,7 +7067,12 @@ function evaluateCreatureState(creature) {
 
   states[creature.id] = { state: newState, lastChecked: new Date(now).toISOString(), graceStartedAt: graceStartedAt };
   writeStorage(ECOSYSTEM_STORAGE_KEY, states);
-  return newState;
+
+  return { state: newState, health: Math.round(health), currentText: currentText, targetText: targetText, requirement: requirement };
+}
+
+function evaluateCreatureState(creature) {
+  return getCreatureHealthInfo(creature).state;
 }
 
 function renderEcosystem() {
@@ -6628,22 +7090,23 @@ function renderEcosystemPanel() {
   var fishCounts = { HEALTHY: 0, STRESTE: 0, LOST: 0 };
   fishGrid.innerHTML = '';
   fish.forEach(function(c) {
-    var state = evaluateCreatureState(c);
-    fishCounts[state]++;
-    fishGrid.appendChild(createEcosystemCard(c, state));
+    var info = getCreatureHealthInfo(c);
+    fishCounts[info.state]++;
+    fishGrid.appendChild(createEcosystemCard(c, info));
   });
   var coralCounts = { HEALTHY: 0, STRESTE: 0, LOST: 0 };
   coralGrid.innerHTML = '';
   corals.forEach(function(c) {
-    var state = evaluateCreatureState(c);
-    coralCounts[state]++;
-    coralGrid.appendChild(createEcosystemCard(c, state));
+    var info = getCreatureHealthInfo(c);
+    coralCounts[info.state]++;
+    coralGrid.appendChild(createEcosystemCard(c, info));
   });
   if (fishSummary) fishSummary.textContent = '· ' + fishCounts.HEALTHY + '💚 ' + fishCounts.STRESTE + '⚠️ ' + fishCounts.LOST + '🌊';
   if (coralSummary) coralSummary.textContent = '· ' + coralCounts.HEALTHY + '💚 ' + coralCounts.STRESTE + '⚠️ ' + coralCounts.LOST + '🌊';
 }
 
-function createEcosystemCard(creature, state) {
+function createEcosystemCard(creature, info) {
+  var state = info.state;
   var card = document.createElement('div');
   card.className = 'eco-card eco-state-' + state.toLowerCase();
   var stateIcon = state === 'HEALTHY' ? '💚' : state === 'STRESTE' ? '⚠️' : (creature.loss_type === 'fled' ? '🌊' : '🪸');
@@ -6651,6 +7114,8 @@ function createEcosystemCard(creature, state) {
   var rarityColors = { common: '#94a3b8', rare: '#38bdf8', epic: '#a78bfa', legendary: '#fbbf24' };
   var rarityLabel = { common: 'Sıradan', rare: 'Nadir', epic: 'Epik', legendary: 'Efsanevi' };
   var msg = state === 'HEALTHY' ? '' : state === 'STRESTE' ? creature.messages.warning : creature.messages.lost;
+  var healthPct = Math.max(0, Math.min(100, Number(info.health) || 0));
+  var statusText = state === 'HEALTHY' ? '✅ İhtiyacı karşılandı' : 'Sağlık: %' + healthPct;
   card.innerHTML = '<div class="eco-card-header">' +
     '<span class="eco-card-icon">' + stateIcon + '</span>' +
     '<div class="eco-card-info">' +
@@ -6658,11 +7123,21 @@ function createEcosystemCard(creature, state) {
       '<span class="eco-card-old">' + creature.old_name + '</span>' +
     '</div>' +
     '<span class="eco-card-rarity" style="color:' + rarityColors[creature.rarity] + '">' + rarityLabel[creature.rarity] + '</span>' +
+    '<button type="button" class="eco-howto-btn" data-eco-howto="' + creature.id + '" title="İhtiyacı nasıl karşılarım?" aria-label="Nasıl beslenir: ' + creature.name + '">ⓘ</button>' +
+  '</div>' +
+  '<div class="eco-req">' +
+    '<div class="eco-req-head">' +
+      '<span class="eco-req-label">' + info.requirement + '</span>' +
+      '<span class="eco-req-value">' + info.currentText + ' <span class="eco-req-sep">/</span> ' + info.targetText + '</span>' +
+    '</div>' +
+    '<div class="eco-req-bar"><div class="eco-req-fill eco-req-fill-' + state.toLowerCase() + '" style="width:' + healthPct + '%"></div></div>' +
+    '<span class="eco-req-status">' + statusText + '</span>' +
   '</div>' +
   '<div class="eco-card-meta">' +
     '<span class="eco-card-state eco-badge-' + state.toLowerCase() + '">' + stateLabel + '</span>' +
     '<span class="eco-card-window">📅 ' + creature.check_window_days + ' gün</span>' +
     '<span class="eco-card-grace">⏳ ' + creature.grace_period_hours + 's</span>' +
+    (state === 'STRESTE' ? '<span class="eco-card-dim-hint">✨ Solgun</span>' : '') +
   '</div>' +
   (msg ? '<div class="eco-card-message">' + msg + '</div>' : '') +
   (state !== 'HEALTHY' ? '<div class="eco-card-recovery">💡 ' + creature.messages.recovery_hint + '</div>' : '');
@@ -6878,6 +7353,16 @@ function renderAquarium() {
   const sessions = saved && typeof saved.sessionCount === 'number' ? saved.sessionCount : 0;
   const aq = syncAquarium(sessions, false);
 
+  // Canlı sprite'ları temsilci durumlarına göre sınıflandır (solgun/kayıp).
+  const creatureStateForKind = (kind, category) => {
+    if (!kind || !kind.name) return null;
+    const lookup = category === 'fish' ? FISH_ENTRY_TO_CREATURE : CORAL_ENTRY_TO_CREATURE;
+    const id = lookup[kind.name];
+    if (!id) return null;
+    const creature = CREATURE_STATE_MACHINES.find((c) => c.id === id);
+    return creature ? evaluateCreatureState(creature) : null;
+  };
+
   if ($('aquariumCoralCount')) $('aquariumCoralCount').textContent = aq.corals.length;
   if ($('aquariumFishCount')) $('aquariumFishCount').textContent = aq.fish.length;
   if ($('aquariumSessionCount')) $('aquariumSessionCount').textContent = sessions;
@@ -6909,17 +7394,21 @@ function renderAquarium() {
   }
   aq.corals.forEach((c) => {
     const rarityClass = `aq-rarity-${c.kind.rarity}`;
-    html += `<span class="aq-coral ${rarityClass}" style="left:${c.x}%;width:${c.s}px;height:${c.s}px;background-image:url('${encodeURI(resolvedAssetUrl(c.kind.src))}')"></span>`;
+    const st = creatureStateForKind(c.kind, 'coral');
+    const stClass = st ? ` aq-creature-${st.toLowerCase()}` : '';
+    html += `<span class="aq-coral ${rarityClass}${stClass}" style="left:${c.x}%;width:${c.s}px;height:${c.s}px;background-image:url('${encodeURI(resolvedAssetUrl(c.kind.src))}')"></span>`;
   });
   aq.fish.forEach((f, idx) => {
     const rarityClass = `aq-rarity-${f.kind.rarity}`;
+    const st = creatureStateForKind(f.kind, 'fish');
+    const stClass = st ? ` aq-creature-${st.toLowerCase()}` : '';
     const dir = (f.kind && f.kind.dir === 'left') || f.rev ? 'left' : 'right';
     const swimClass = dir === 'left' ? 'swim-left rev' : 'swim-right';
     const skin = /denizanası/.test(f.kind.src || '') ? 'jelly' : 'fish';
     const startX = 5 + ((idx * 29) % 88);
     // js-swim: yatay hareket requestAnimationFrame motorundan gelir (durma,
     // dönme, zikzak davranışları için). CSS'teki swim-* sınıfları yedek kalır.
-    html += `<div class="aq-fish ${rarityClass} ${swimClass} js-swim" data-dir="${dir}" data-skin="${skin}" data-idx="${idx}" style="left:${startX}%;top:${f.y}%;width:${f.size}px;height:${f.size}px"><span style="background-image:url('${encodeURI(resolvedAssetUrl(f.kind.src))}');animation-duration:${(1.2 + (idx % 5) * 0.28).toFixed(2)}s"></span></div>`;
+    html += `<div class="aq-fish ${rarityClass}${stClass} ${swimClass} js-swim" data-dir="${dir}" data-skin="${skin}" data-idx="${idx}" style="left:${startX}%;top:${f.y}%;width:${f.size}px;height:${f.size}px"><span style="background-image:url('${encodeURI(resolvedAssetUrl(f.kind.src))}');animation-duration:${(1.2 + (idx % 5) * 0.28).toFixed(2)}s"></span></div>`;
   });
   if (aq.fish.length === 0 && aq.corals.length === 0) {
     html += '<div class="aq-empty">Henüz canlın yok — odak oturumlarını tamamla, akvaryumun dolsun!</div>';
@@ -6928,6 +7417,14 @@ function renderAquarium() {
   renderAquariumCollection(aq);
   renderEcosystemPanel();
   startAquariumSwimEngine(scene);
+  // Ekosistem panelini sayfa açıkken canlı tut: görev/ihtiyaç değişimini yansıt.
+  if (!window.__ecoAutoRefresh) {
+    window.__ecoAutoRefresh = setInterval(function() {
+      if (AppState.activePage === 'aquarium') {
+        renderEcosystemPanel();
+      }
+    }, 15000);
+  }
   if (!scene.dataset.clickBound) {
     scene.dataset.clickBound = '1';
     scene.addEventListener('click', (e) => {

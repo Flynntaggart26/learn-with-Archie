@@ -18,6 +18,8 @@ import {
   getTasksForDay,
   getWeekDays,
   PRIORITY_ICONS,
+  recordPomodoroCompletion,
+  recordPomodoroReset,
   savePomodoroState,
   toggleTaskDone,
   type DayInfo,
@@ -28,6 +30,7 @@ import {
   type TaskPriority,
   updateStreak,
   updateTask,
+  formatDateKey,
 } from '../lib/plannerStore';
 
 interface PlannerViewProps {
@@ -117,6 +120,9 @@ export function PlannerView({ onMascotState }: PlannerViewProps): ReactElement {
       setPomodoro((prev) => {
         if (prev.seconds <= 1) {
           // Timer finished
+          if (!prev.isBreak) {
+            recordPomodoroCompletion(getPomodoroWorkSeconds() / 60);
+          }
           const nextState: PomodoroState = {
             seconds: prev.isBreak
               ? getPomodoroWorkSeconds()
@@ -218,6 +224,48 @@ export function PlannerView({ onMascotState }: PlannerViewProps): ReactElement {
     setEditingTask(null);
   };
 
+  const handleReschedule = (): void => {
+    if (!dayKey) {
+      return;
+    }
+    const todayTasks = getTasksForDay(dayKey);
+    const undoneTasks = todayTasks.filter((t) => !t.done);
+    if (undoneTasks.length === 0) {
+      return;
+    }
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    const tomorrowKey = formatDateKey(tomorrow);
+    for (const task of undoneTasks) {
+      addTask(tomorrowKey, {
+        title: task.title,
+        time: task.time || '09:00',
+        class: task.class || 'Matematik',
+        priority: task.priority || 'medium',
+        category: task.category || '',
+        duration: task.duration || '',
+      });
+      deleteTask(dayKey, task.id);
+    }
+    refreshTasks();
+    onMascotState?.('success');
+  };
+
+  const handleQuickAdd = (title: string, subject: SubjectCategory): void => {
+    if (!dayKey) {
+      return;
+    }
+    addTask(dayKey, {
+      title,
+      time: new Date().toTimeString().slice(0, 5),
+      class: subject,
+      priority: 'medium',
+      category: 'tekrar',
+      duration: '20',
+    });
+    refreshTasks();
+  };
+
   const handleStartPomodoro = (): void => {
     const nextState: PomodoroState = {
       ...pomodoro,
@@ -229,6 +277,9 @@ export function PlannerView({ onMascotState }: PlannerViewProps): ReactElement {
   };
 
   const handleResetPomodoro = (): void => {
+    if (pomodoro.running && !pomodoro.isBreak) {
+      recordPomodoroReset();
+    }
     const nextState: PomodoroState = {
       seconds: getPomodoroWorkSeconds(),
       running: false,
@@ -318,8 +369,8 @@ export function PlannerView({ onMascotState }: PlannerViewProps): ReactElement {
           <span>Bugün ne çalışacaksın?</span>
         </div>
         <span className="planner-form-hint">Hızlı ekle</span>
-        <button type="button" className="planner-quick-btn">+20 Paragraf</button>
-        <button type="button" className="planner-quick-btn planner-quick-btn-purple">+15 Math</button>
+        <button type="button" className="planner-quick-btn" onClick={() => handleQuickAdd('20 Paragraf oku', 'Edebiyat')}>+20 Paragraf</button>
+        <button type="button" className="planner-quick-btn planner-quick-btn-purple" onClick={() => handleQuickAdd('15 Matematik sorusu', 'Matematik')}>+15 Math</button>
         <span className="planner-advanced">☷ Gelişmiş detaylar</span>
       </div>
       <input
@@ -563,7 +614,7 @@ export function PlannerView({ onMascotState }: PlannerViewProps): ReactElement {
           <strong>Bitmemiş görevleri yarına taşı</strong>
           <span>Günü tamamlamak için kalan görevleri yarına planla</span>
         </div>
-        <button type="button">↻ Yeniden planla</button>
+        <button type="button" onClick={handleReschedule}>↻ Yeniden planla</button>
       </div>
       {renderEditForm()}
       {renderPomodoro()}

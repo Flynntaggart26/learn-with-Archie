@@ -11,6 +11,17 @@ const TASKS_KEY = 'archie.planner.tasks';
 const STREAK_KEY = 'archie.planner.streak';
 const POMODORO_KEY = 'archie.planner.pomodoro';
 const LAST_ACTIVE_DAY_KEY = 'archie.planner.lastActiveDay';
+const POMODORO_HISTORY_KEY = 'archie.planner.pomodoroHistory';
+
+export interface PomodoroHistory {
+  completionsByDay: Record<string, number>;
+  focusMinutesByDay: Record<string, number>;
+  resetsByWeek: Record<string, number>;
+}
+
+export function getEmptyPomodoroHistory(): PomodoroHistory {
+  return { completionsByDay: {}, focusMinutesByDay: {}, resetsByWeek: {} };
+}
 
 export type TaskPriority = 'low' | 'medium' | 'high';
 export type TaskCategory = 'ders' | 'tekrar' | 'deneme' | 'mola' | '';
@@ -155,6 +166,7 @@ export function addTask(
   dayTasks.push(newTask);
   tasks[dayKey] = dayTasks;
   writeJSON(TASKS_KEY, tasks);
+  emitStatsUpdated();
   return newTask;
 }
 
@@ -175,6 +187,7 @@ export function updateTask(
   dayTasks[index] = { ...dayTasks[index], ...updates };
   tasks[dayKey] = dayTasks;
   writeJSON(TASKS_KEY, tasks);
+  emitStatsUpdated();
 }
 
 /**
@@ -190,6 +203,7 @@ export function deleteTask(dayKey: string, taskId: string): void {
   dayTasks.splice(index, 1);
   tasks[dayKey] = dayTasks;
   writeJSON(TASKS_KEY, tasks);
+  emitStatsUpdated();
 }
 
 /**
@@ -205,6 +219,7 @@ export function toggleTaskDone(dayKey: string, taskId: string): void {
   dayTasks[index].done = !dayTasks[index].done;
   tasks[dayKey] = dayTasks;
   writeJSON(TASKS_KEY, tasks);
+  emitStatsUpdated();
 }
 
 /**
@@ -285,6 +300,85 @@ export function getPomodoroState(): PomodoroState {
  */
 export function savePomodoroState(state: PomodoroState): void {
   writeJSON(POMODORO_KEY, state);
+}
+
+/**
+ * Returns the persisted pomodoro history (completions, focus minutes, resets).
+ */
+export function getPomodoroHistory(): PomodoroHistory {
+  return readJSON<PomodoroHistory>(POMODORO_HISTORY_KEY, getEmptyPomodoroHistory());
+}
+
+/**
+ * Returns the Monday-based week key (YYYY-MM-DD) for a date.
+ */
+export function getWeekStartKey(date: Date): string {
+  const d = new Date(date);
+  const dayIndex = d.getDay() === 0 ? 6 : d.getDay() - 1;
+  d.setDate(d.getDate() - dayIndex);
+  return formatDateKey(d);
+}
+
+/**
+ * Records one completed work pomodoro: +1 session and +25 focus minutes today.
+ */
+export function recordPomodoroCompletion(minutes: number = POMODORO_WORK_SECONDS / 60): void {
+  const history = getPomodoroHistory();
+  const today = formatDateKey(new Date());
+  history.completionsByDay[today] = (history.completionsByDay[today] ?? 0) + 1;
+  history.focusMinutesByDay[today] = (history.focusMinutesByDay[today] ?? 0) + minutes;
+  writeJSON(POMODORO_HISTORY_KEY, history);
+  emitStatsUpdated();
+}
+
+/**
+ * Records a manual reset of a running work session (a focus interruption).
+ */
+export function recordPomodoroReset(): void {
+  const history = getPomodoroHistory();
+  const weekKey = getWeekStartKey(new Date());
+  history.resetsByWeek[weekKey] = (history.resetsByWeek[weekKey] ?? 0) + 1;
+  writeJSON(POMODORO_HISTORY_KEY, history);
+  emitStatsUpdated();
+}
+
+/**
+ * Returns the number of completed work pomodoros for a day-key.
+ */
+export function getPomodoroCompletionsForDay(dayKey: string): number {
+  return getPomodoroHistory().completionsByDay[dayKey] ?? 0;
+}
+
+/**
+ * Returns the accumulated focus minutes for a day-key.
+ */
+export function getFocusMinutesForDay(dayKey: string): number {
+  return getPomodoroHistory().focusMinutesByDay[dayKey] ?? 0;
+}
+
+/**
+ * Returns the number of focus-session resets since the given week-start key.
+ */
+export function getPomodoroResetsSince(weekStartKey: string): number {
+  const resets = getPomodoroHistory().resetsByWeek;
+  let total = 0;
+  for (const key of Object.keys(resets)) {
+    if (key >= weekStartKey) {
+      total += resets[key];
+    }
+  }
+  return total;
+}
+
+/**
+ * Broadcasts that planner/study data changed so views can re-evaluate.
+ */
+export function emitStatsUpdated(): void {
+  try {
+    window.dispatchEvent(new Event('archie:stats-updated'));
+  } catch {
+    // ignore
+  }
 }
 
 /**

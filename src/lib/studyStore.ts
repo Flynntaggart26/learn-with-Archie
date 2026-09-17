@@ -1,5 +1,6 @@
 import { createInitialCard, reviewCard } from './sm2Engine';
 import { estimateMasteryFromHistory } from './bktEngine';
+import { emitStatsUpdated } from './plannerStore';
 import type { Sm2Card, Sm2ReviewResult } from '../types';
 
 /**
@@ -23,6 +24,7 @@ export interface AttemptRecord {
 export interface TopicAccuracy {
   total: number;
   correct: number;
+  accuracySum: number;
 }
 
 type ReviewMap = Record<string, Sm2Card>;
@@ -86,13 +88,15 @@ export function recordAttempt(topicId: string, correct: boolean, accuracy: numbe
   writeJSON(ATTEMPTS_KEY, attempts);
 
   const accuracies = readJSON<AccuracyMap>(HISTORY_KEY, {});
-  const current = accuracies[topicId] ?? { total: 0, correct: 0 };
+  const current = accuracies[topicId] ?? { total: 0, correct: 0, accuracySum: 0 };
   current.total += 1;
   if (correct) {
     current.correct += 1;
   }
+  current.accuracySum += accuracy;
   accuracies[topicId] = current;
   writeJSON(HISTORY_KEY, accuracies);
+  emitStatsUpdated();
 }
 
 /**
@@ -108,6 +112,7 @@ export function recordReview(topicId: string, quality: number): Sm2ReviewResult 
   const reviews = readJSON<ReviewMap>(REVIEWS_KEY, {});
   reviews[topicId] = result.card;
   writeJSON(REVIEWS_KEY, reviews);
+  emitStatsUpdated();
 
   return result;
 }
@@ -130,7 +135,11 @@ export function getMasteryProbability(topicId: string): number {
   if (!accuracy || accuracy.total === 0) {
     return 0.2;
   }
-  return estimateMasteryFromHistory(accuracy.correct, accuracy.total);
+  const avgAccuracy = accuracy.accuracySum > 0
+    ? accuracy.accuracySum / accuracy.total
+    : (accuracy.correct / accuracy.total) * 100;
+  const estimatedCorrect = Math.round((avgAccuracy / 100) * accuracy.total);
+  return estimateMasteryFromHistory(estimatedCorrect, accuracy.total);
 }
 
 /**
@@ -144,7 +153,9 @@ export function getMasteryDisplayPercent(topicId: string): number {
     return 0;
   }
 
-  const rawAccuracy = (accuracy.correct / accuracy.total) * 100;
+  const rawAccuracy = accuracy.accuracySum > 0
+    ? accuracy.accuracySum / accuracy.total
+    : (accuracy.correct / accuracy.total) * 100;
   const bktPercent = getMasteryProbability(topicId) * 100;
   return Math.round(rawAccuracy * 0.6 + bktPercent * 0.4);
 }

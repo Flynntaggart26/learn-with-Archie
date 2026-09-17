@@ -1,5 +1,6 @@
-import { useMemo, type ReactElement } from 'react';
+import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { CREATURE_STATE_MACHINES, type CreatureStateMachine, type CreatureState } from '../data/creatureStateMachines';
+import { evaluateAllCreatures, type CreatureMetric } from '../lib/creatureMetrics';
 
 const RARITY_COLORS: Record<string, string> = {
   common: '#94a3b8',
@@ -15,23 +16,12 @@ const RARITY_LABELS: Record<string, string> = {
   legendary: 'Efsanevi',
 };
 
-function evaluateDemoState(creature: CreatureStateMachine): CreatureState {
-  const seed = creature.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-  const bucket = seed % 10;
-  if (bucket < 5) return 'HEALTHY';
-  if (bucket < 8) return 'STRESTE';
-  return 'LOST';
-}
-
-interface EcoCardProps {
-  creature: CreatureStateMachine;
-  state: CreatureState;
-}
-
-function EcoCard({ creature, state }: EcoCardProps): ReactElement {
+function EcoCard({ creature, metric }: { creature: CreatureStateMachine; metric: CreatureMetric }): ReactElement {
+  const state = metric.state;
   const stateIcon = state === 'HEALTHY' ? '💚' : state === 'STRESTE' ? '⚠️' : creature.loss_type === 'fled' ? '🌊' : '🪸';
   const stateLabel = state === 'HEALTHY' ? 'Formda' : state === 'STRESTE' ? 'Streste' : 'Kayıp';
   const msg = state === 'HEALTHY' ? '' : state === 'STRESTE' ? creature.messages.warning : creature.messages.lost;
+  const stressed = state === 'STRESTE';
 
   return (
     <div className={`eco-card eco-state-${state.toLowerCase()}`}>
@@ -45,10 +35,30 @@ function EcoCard({ creature, state }: EcoCardProps): ReactElement {
           {RARITY_LABELS[creature.rarity]}
         </span>
       </div>
+      <div className="eco-req">
+        <div className="eco-req-head">
+          <span className="eco-req-label">{metric.requirement}</span>
+          <span className="eco-req-value">
+            {metric.currentText} <span className="eco-req-sep">/</span> {metric.targetText}
+          </span>
+        </div>
+        <div className="eco-req-bar" role="progressbar" aria-valuenow={metric.health} aria-valuemin={0} aria-valuemax={100}>
+          <div
+            className={`eco-req-fill eco-req-fill-${state.toLowerCase()}`}
+            style={{ width: `${metric.health}%` }}
+          />
+        </div>
+        <span className="eco-req-status">
+          {state === 'HEALTHY'
+            ? '✅ İhtiyaçları karşılandı'
+            : `Sağlık: %${metric.health}`}
+        </span>
+      </div>
       <div className="eco-card-meta">
         <span className={`eco-card-state eco-badge-${state.toLowerCase()}`}>{stateLabel}</span>
         <span className="eco-card-window">📅 {creature.check_window_days} gün</span>
         <span className="eco-card-grace">⏳ {creature.grace_period_hours}s</span>
+        {stressed && <span className="eco-card-dim-hint">✨ Solgun</span>}
       </div>
       {msg && <div className="eco-card-message">{msg}</div>}
       {state !== 'HEALTHY' && (
@@ -59,20 +69,33 @@ function EcoCard({ creature, state }: EcoCardProps): ReactElement {
 }
 
 export function EcosystemView(): ReactElement {
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setRefreshTick((t) => t + 1), 10000);
+    const onStatsUpdated = (): void => setRefreshTick((t) => t + 1);
+    window.addEventListener('archie:stats-updated', onStatsUpdated);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('archie:stats-updated', onStatsUpdated);
+    };
+  }, []);
+
+  const metrics = useMemo(() => evaluateAllCreatures(), [refreshTick]);
+
   const fish = useMemo(() => CREATURE_STATE_MACHINES.filter((c) => c.category === 'fish'), []);
   const corals = useMemo(() => CREATURE_STATE_MACHINES.filter((c) => c.category === 'coral'), []);
 
-  const fishStates = useMemo(() => {
+  const countStates = (creatures: CreatureStateMachine[]): Record<CreatureState, number> => {
     const counts: Record<CreatureState, number> = { HEALTHY: 0, STRESTE: 0, LOST: 0 };
-    fish.forEach((c) => { counts[evaluateDemoState(c)]++; });
+    for (const c of creatures) {
+      counts[metrics.get(c.id)?.state ?? 'LOST']++;
+    }
     return counts;
-  }, [fish]);
+  };
 
-  const coralStates = useMemo(() => {
-    const counts: Record<CreatureState, number> = { HEALTHY: 0, STRESTE: 0, LOST: 0 };
-    corals.forEach((c) => { counts[evaluateDemoState(c)]++; });
-    return counts;
-  }, [corals]);
+  const fishStates = useMemo(() => countStates(fish), [fish, metrics]);
+  const coralStates = useMemo(() => countStates(corals), [corals, metrics]);
 
   return (
     <div className="ecosystem-container" style={{ display: '' }}>
@@ -80,7 +103,7 @@ export function EcosystemView(): ReactElement {
         <div className="eco-banner-icon">🧬</div>
         <div className="eco-banner-text">
           <h2>Biyo-Bilişsel Ekosistem</h2>
-          <p>26 canlıdan oluşan akvaryumunun durum makinesi. Her canlı bir çalışma alışkanlığını izler; hedef saparsa uyarır, tolerans dolarsa kaybolur.</p>
+          <p>26 canlıdan oluşan akvaryumunun durum makinesi. Her canlı bir çalışma alışkanlığını izler; ihtiyacı karşılanırsa hemen formda duruma döner.</p>
         </div>
         <div className="eco-legend">
           <span className="eco-legend-item eco-legend-healthy">💚 Formda</span>
@@ -99,7 +122,15 @@ export function EcosystemView(): ReactElement {
         </div>
         <div className="eco-grid">
           {fish.map((c) => (
-            <EcoCard key={c.id} creature={c} state={evaluateDemoState(c)} />
+            <EcoCard key={c.id} creature={c} metric={metrics.get(c.id) ?? {
+              state: 'LOST',
+              health: 0,
+              current: 0,
+              target: 0,
+              requirement: '',
+              currentText: '',
+              targetText: '',
+            }} />
           ))}
         </div>
       </div>
@@ -114,7 +145,15 @@ export function EcosystemView(): ReactElement {
         </div>
         <div className="eco-grid eco-grid-coral">
           {corals.map((c) => (
-            <EcoCard key={c.id} creature={c} state={evaluateDemoState(c)} />
+            <EcoCard key={c.id} creature={c} metric={metrics.get(c.id) ?? {
+              state: 'LOST',
+              health: 0,
+              current: 0,
+              target: 0,
+              requirement: '',
+              currentText: '',
+              targetText: '',
+            }} />
           ))}
         </div>
       </div>

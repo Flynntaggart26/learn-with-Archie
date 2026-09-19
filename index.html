@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Learn with Archie</title>
   <link rel="stylesheet" href="styles.css?v=BUILDTIME">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
 </head>
 <body>
   <!-- Sidebar -->
@@ -1083,8 +1084,14 @@
     </div>
   </div>
 
+  <!-- React mount point hidden -->
+  <div id="root" style="display:none;" aria-hidden="true"></div>
+
+  <!-- Frozen vanilla reference -->
   <script src="public/libs/chart.umd.min.js?v=4.5.0" defer></script>
-<script type="module" src="script.js?v=BUILDTIME"></script>
-<script type="module" src="quiz-whiteboard.js?v=BUILDTIME"></script>
+  <script type="module" src="script.js?v=BUILDTIME"></script>
+  <script type="module" src="quiz-whiteboard.js?v=BUILDTIME"></script>
+  <!-- Canonical React + TS development -->
+  <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

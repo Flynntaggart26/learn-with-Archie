@@ -21,6 +21,13 @@
 ## Uygulama Nasıl Çalışır
 - `index.html`'i doğrudan bir tarayıcıda açın (çift tıklayın). Vanilla JS uygulaması olduğu için sunucu gerekmez.
 
+## Mimari Geçiş Politikası (2026-09-19)
+- [x] **Madde 1 — Vanilla freeze**: `script.js` + `index.html` donduruldu (yalnızca kritik hata düzeltmesi). Yeni geliştirme `src/` (React+TS) tarafında. Bkz. README → Migration Policy.
+- [x] **Madde 2 — Veri varlıkları tek kaynağa bağlandı**:
+  - Kanonik müfredat: `src/data/curriculum.ts`; vanilla `curriculum-data.js` ile sapma denetimi: `npm run audit:curriculum`.
+  - Çıkmış sorular (TYT/AYT) kök JS modüllerinde kaldı (iki uygulama ortak kullanır); React tarafı için tipli köprü `src/data/pastExams.ts` hazır — ilk tüketici madde 3'teki quiz portu olacak (`.d.ts` bildirimleri kökte).
+- [ ] **Madde 3 — Özellik portları** (öncelik sırası: quiz akışı + BKT/SM-2 → dashboard/mastery matrix → ekosistem).
+
 ## Üniversite Yol Haritası (2026-09-11, öncelik sırasıyla)
 1. **Öğrenme bilimi görünürlüğü** — kalibrasyon eğrisi + hatırlama olasılığı + hazırbulunuşluk skoru + interleaving. DURUM: kalibrasyon + hatırlama tamam.
 2. **Etki kanıtı** — öğrenme kazanım raporu (PDF), pilot çalışma + sonuç sayfası, anonim veri bağışı.

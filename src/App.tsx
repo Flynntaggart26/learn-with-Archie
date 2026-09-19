@@ -6,9 +6,9 @@ import { PlannerView } from './components/PlannerView';
 import { SignUpView } from './components/SignUpView';
 import { StudyView } from './components/StudyView';
 
-import { getCurrentUser, onAuthStateChange, signOutUser } from './lib/supabase';
+import { getCurrentUser, onAuthStateChange, signOutUser, supabase } from './lib/supabase';
 import { registerOnlineSyncListener } from './lib/syncQueue';
-import type { MascotState } from './types';
+import type { MascotState, SyncQueueEntry } from './types';
 
 export function App(): ReactElement {
   const [user, setUser] = useState<User | null>(null);
@@ -35,9 +35,61 @@ export function App(): ReactElement {
       }
     });
 
-    const removeOnlineListener = registerOnlineSyncListener(async () => {
-      // The sync transport is injected by the host application when available.
-    });
+    const flushCallback = async (entries: SyncQueueEntry[]): Promise<void> => {
+      if (!supabase) {
+        return;
+      }
+      const userId = (await supabase.auth.getUser()).data.user?.id;
+      if (!userId) {
+        return;
+      }
+      for (const entry of entries) {
+        try {
+          if (entry.type === 'session') {
+            const payload = entry.payload as { id?: string; topicId: string; startedAt: string; endedAt: string; durationMinutes: number; pomodoroCount: number };
+            const { error } = await supabase.from('study_sessions').upsert({
+              id: payload.id || entry.id,
+              user_id: userId,
+              topic_id: payload.topicId,
+              started_at: payload.startedAt,
+              ended_at: payload.endedAt,
+              duration_minutes: payload.durationMinutes,
+              pomodoro_count: payload.pomodoroCount,
+            });
+            if (error) throw error;
+          } else if (entry.type === 'timer') {
+            const payload = entry.payload as { id?: string; topicId: string; startedAt: string; endedAt: string; durationMinutes: number; completed: boolean };
+            const { error } = await supabase.from('timer_results').upsert({
+              id: payload.id || entry.id,
+              user_id: userId,
+              topic_id: payload.topicId,
+              started_at: payload.startedAt,
+              ended_at: payload.endedAt,
+              duration_minutes: payload.durationMinutes,
+              completed: payload.completed,
+            });
+            if (error) throw error;
+          } else if (entry.type === 'attempt') {
+            const payload = entry.payload as { topicId: string; timestamp: string; correct: boolean; accuracy: number; masteryBefore: number; masteryAfter: number };
+            const { error } = await supabase.from('topic_attempts').upsert({
+              id: entry.id,
+              user_id: userId,
+              topic_id: payload.topicId,
+              timestamp: payload.timestamp,
+              correct: payload.correct,
+              accuracy: payload.accuracy,
+              mastery_before: payload.masteryBefore,
+              mastery_after: payload.masteryAfter,
+            });
+            if (error) throw error;
+          }
+        } catch (e) {
+          window.dispatchEvent(new CustomEvent('archie:sync-error', { detail: e }));
+        }
+      }
+    };
+
+    const removeOnlineListener = registerOnlineSyncListener(flushCallback);
 
     return () => {
       isMounted = false;

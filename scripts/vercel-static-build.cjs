@@ -24,6 +24,7 @@ const EXCLUDE = new Set([
   'replace_buttons.py', 'replace_colors.py',
   'new_dark.txt', 'new_root.txt',
   'audit-assets.cjs', 'audit-bare.cjs',
+  'curriculum-data.d.ts', 'cikmis-tyt-data.d.ts', 'cikmis-ayt-data.d.ts',
 ]);
 
 function isExcluded(name) {

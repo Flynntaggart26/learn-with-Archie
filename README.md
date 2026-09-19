@@ -2,6 +2,27 @@
 
 Portfolio-grade YKS (TYT/AYT) preparation platform built with React 18, TypeScript, Vite, Supabase, and IndexedDB.
 
+## Migration Policy (2026-09-19)
+
+The repository contains two parallel applications. The canonical codebase is **`src/` (React 18 + TypeScript)**.
+
+| Layer | Files | Status |
+|---|---|---|
+| Vanilla JS (production) | `index.html`, `script.js`, `styles.css`, `quiz-whiteboard.js` | ❄️ **FROZEN** — kept deployable; critical bug fixes only, no new features |
+| React + TS (canonical) | `src/` | ✅ Active development target |
+
+### Single source of truth for data
+
+| Data | Canonical source | Consumers |
+|---|---|---|
+| Curriculum (topics, prerequisites, difficulty) | `src/data/curriculum.ts` | React app; vanilla `curriculum-data.js` is verified against it by `npm run audit:curriculum` |
+| Past exam questions (çıkmış sorular 2018–2025) | `cikmis-tyt-data.js`, `cikmis-ayt-data.js` (root) | Vanilla app today; React will consume them typed via `src/data/pastExams.ts` (bridge ready, awaiting the quiz-flow port — declarations: `cikmis-tyt-data.d.ts`, `cikmis-ayt-data.d.ts`) |
+
+Rules:
+1. Do not add features to `script.js` / `index.html`; port them to `src/` instead.
+2. Curriculum changes go into `src/data/curriculum.ts` only; run `npm run audit:curriculum` to detect drift with the frozen vanilla copy.
+3. Past-exam data stays in the root JS modules (shared by both apps) and must conform to the `PastExamQuestion` type in `src/types/index.ts`.
+
 ## Tech Stack
 
 - **React 18+** with TypeScript

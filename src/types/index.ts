@@ -104,6 +104,33 @@ export interface OsymSubjectStats {
   questionCount: number;
 }
 
+export interface PastExamQuestion {
+  id: string;
+  num: number;
+  year: string;
+  prompt: string;
+  options: string[];
+  answer: number;
+}
+
+export type PastExamPool = Record<string, PastExamQuestion[]>;
+
+export interface PastExamSubjectMeta {
+  ders: string;
+  slug: string;
+  icon: string;
+  count: number;
+}
+
+export interface LegacyCurriculumTopic {
+  id: string;
+  name: string;
+  icon: string;
+  subtopics: string[];
+}
+
+export type LegacyCurriculum = Record<'tyt' | 'ayt', Record<string, LegacyCurriculumTopic[]>>;
+
 export interface UserProfile {
   id: string;
   email: string;

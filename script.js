@@ -1,3 +1,11 @@
+// =====================================================================
+// ⚠️ DONDURULMUŞ SÜRÜM (FREEZE — 2026-09-19)
+// Bu vanilla uygulama production'da çalışır durumda TUTULUR ancak
+// YENİ ÖZELLİK EKLENMEZ; yalnızca kritik hata düzeltmeleri yapılır.
+// Yeni geliştirme ve tek kaynak (canonical) kod tabanı: src/ (React+TS).
+// Politika ve veri kaynağı eşlemesi: README.md → "Migration Policy".
+// =====================================================================
+
 function toggleSettings() {
   const panel = $('settingsContainer');
   if (panel) panel.style.display = panel.style.display === 'none' ? '' : 'none';

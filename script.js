@@ -1540,11 +1540,25 @@ function renderDefterOgretmen() {
   const box = $('dashTeach');
   if (!card || !box) return;
   const wb = getWrongBook().filter((w) => w && w.prompt && Array.isArray(w.options) && Number.isInteger(w.answer));
+  card.style.display = '';
   if (!wb.length) {
-    card.style.display = 'none';
+    // Kart her zaman yerinde kalır; sıfır özeti + buton gösterilir.
+    if ($('dashTeachDue')) $('dashTeachDue').textContent = '0 kayıt';
+    box.innerHTML = `
+    <div class="dash-teach-summary">
+      <span class="dash-teach-count">0</span>
+      <span class="dash-teach-count-label">defter sorusu öğretmene sorulabilir</span>
+      <span class="dash-teach-mini">
+        <i class="dot-bad"></i>0
+        <i class="dot-warn"></i>0
+        <i class="dot-fresh"></i>0
+      </span>
+    </div>
+    <button type="button" class="dash-teach-ask" id="dashTeachAsk">🧑‍🏫 Öğretmene Sor</button>`;
+    const askEmpty = $('dashTeachAsk');
+    if (askEmpty) askEmpty.onclick = () => showToast('Öğretmene sorulacak kayıt yok 🌊');
     return;
   }
-  card.style.display = '';
   // Kart kompakt kalır: sayı özeti + tek düğme; konu seçimi açılır pencerede.
   const byGroup = { bad: 0, warn: 0, fresh: 0 };
   wb.forEach((w) => { byGroup[fragileGroup(w)] += 1; });
@@ -1762,8 +1776,26 @@ function renderDashboardWrongBook() {
   // Eski/bozuk numunere tolerans: prompt/options/answer eksikse kayıt sayılmaz ve silinir
   const valid = wb.filter((w) => w && w.prompt && Array.isArray(w.options) && Number.isInteger(w.answer));
   if (valid.length !== wb.length) saveWrongBook(valid);
+  card.style.display = '';
+  const chip = (counts, key, label) => `
+    <div class="dash-wrong-chip chip-${key}">
+      <span class="dash-wrong-chip-dot"></span>
+      <strong>${counts[key]}</strong>
+      <span>${label}</span>
+    </div>`;
   if (!valid.length) {
-    card.style.display = 'none';
+    // Defter boşken kart her zaman yerinde kalır; sıfır özeti + buton gösterilir.
+    if ($('dashWrongDue')) $('dashWrongDue').textContent = 'defter boş';
+    const zero = { fresh: 0, warn: 0, bad: 0 };
+    listEl.innerHTML = `
+    <div class="dash-wrong-chips">
+      ${chip(zero, 'fresh', 'Taze')}
+      ${chip(zero, 'warn', 'Israrcı')}
+      ${chip(zero, 'bad', 'İnatçı')}
+    </div>
+    <button type="button" class="dash-wrong-git" id="dashWrongGit">📕 Deftere git</button>`;
+    const gitBtnEmpty = $('dashWrongGit');
+    if (gitBtnEmpty) gitBtnEmpty.onclick = () => showToast('Defterde kayıt yok 🌊');
     return;
   }
   const now = Date.now();
@@ -1785,17 +1817,11 @@ function renderDashboardWrongBook() {
   // Sayfa asla uzamaz; liste yalnızca istek üzerine, kaydırmalı kutuda açılır.
   const counts = { fresh: 0, warn: 0, bad: 0 };
   rows.forEach(({ entry }) => { counts[fragileGroup(entry)] += 1; });
-  const chip = (key, label) => `
-    <div class="dash-wrong-chip chip-${key}">
-      <span class="dash-wrong-chip-dot"></span>
-      <strong>${counts[key]}</strong>
-      <span>${label}</span>
-    </div>`;
   listEl.innerHTML = `
     <div class="dash-wrong-chips">
-      ${chip('fresh', 'Taze')}
-      ${chip('warn', 'Israrcı')}
-      ${chip('bad', 'İnatçı')}
+      ${chip(counts, 'fresh', 'Taze')}
+      ${chip(counts, 'warn', 'Israrcı')}
+      ${chip(counts, 'bad', 'İnatçı')}
     </div>
     <button type="button" class="dash-wrong-git" id="dashWrongGit">📕 Deftere git</button>`;
 

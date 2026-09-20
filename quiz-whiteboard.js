@@ -210,17 +210,17 @@
 .qwb-keys { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
 .qwb-key {
   padding: 9px 0;
-  border: 1px solid var(--border, rgba(148, 163, 184, 0.25));
+  border: 1px solid #b8c8d6;
   border-radius: 10px;
-  background: rgba(148, 163, 184, 0.12);
-  color: var(--text, #f8fafc);
+  background: #e2eaf2;
+  color: #0f172a;
   font-size: 15px;
   font-weight: 800;
   cursor: pointer;
   font-family: inherit;
 }
-.qwb-key:hover { background: rgba(148, 163, 184, 0.25); }
-.qwb-key.fn { background: rgba(14, 165, 233, 0.28); }
+.qwb-key:hover { background: #c8d4e0; border-color: #9eb3c6; }
+.qwb-key.fn { background: #b8e2f5; color: #0f172a; border-color: #7abed1; }
 .qwb-actions { display: flex; gap: 6px; margin-top: 6px; }
 .qwb-action {
   flex: 1;

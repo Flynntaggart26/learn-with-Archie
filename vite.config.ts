@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
 // Dev'de index.html'deki ?v=BUILDTIME canli zaman damgasiyla cevrilir;
@@ -13,8 +13,60 @@ const cacheBustPlugIn = (): Plugin => ({
   },
 });
 
+// Dev'de /api/debug-thinking'i api/debug-thinking.js handler'iyla ayni kaynakdan
+// servis eder (prod'da Vercel serverless function olarak calisir).
+const debugThinkingApiPlugin = (): Plugin => ({
+  name: 'debug-thinking-dev-api',
+  apply: 'serve',
+  configureServer(server) {
+    server.middlewares.use('/api/debug-thinking', (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', async () => {
+        const json = (status: number, payload: unknown) => {
+          res.statusCode = status;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(payload));
+        };
+        let body: Record<string, unknown> = {};
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        } catch {
+          json(400, { error: 'Gecersiz JSON govdesi.', code: 'INVALID_BODY' });
+          return;
+        }
+        // .env dosyasindaki DEEPSEEK_API_KEY'i dev ortamina yukle (Vite sadece
+        // VITE_ on ekli degiskenleri expose eder; serverless modul ham process.env okur).
+        if (!process.env.DEEPSEEK_API_KEY) {
+          const fileEnv = loadEnv(process.env.NODE_ENV || 'development', process.cwd(), '');
+          if (fileEnv.DEEPSEEK_API_KEY) process.env.DEEPSEEK_API_KEY = fileEnv.DEEPSEEK_API_KEY;
+        }
+        // @ts-ignore — plain ESM serverless modulu, tip dosyasi yok
+        const { getDebriefHint } = await import('./api/debug-thinking.js');
+        if (req.method !== 'POST') {
+          json(405, { error: 'Sadece POST istekleri kabul edilir.', code: 'METHOD_NOT_ALLOWED' });
+          return;
+        }
+        try {
+          const hint = await getDebriefHint(body as { questionText: string; userAnswer: string; correctAnswer: string });
+          json(200, { hint });
+        } catch (err) {
+          const code = (err as { code?: string })?.code || 'UNKNOWN';
+          json(code === 'NO_API_KEY' ? 500 : 502, {
+            error: code === 'NO_API_KEY'
+              ? (err as Error).message
+              : 'Archie’ye şu anda ulaşılamıyor. Lütfen daha sonra tekrar dene.',
+            code,
+          });
+        }
+      });
+    });
+  },
+});
+
 export default defineConfig({
-  plugins: [react(), cacheBustPlugIn()],
+  plugins: [react(), cacheBustPlugIn(), debugThinkingApiPlugin()],
   server: {
     port: 5173,
     strictPort: true,

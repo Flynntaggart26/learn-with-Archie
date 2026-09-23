@@ -24,8 +24,6 @@ function toggleSound() {
 // ===== Learn with Archie - TYT & AYT Yol Haritası =====
 
 import { CURRICULUM } from './curriculum-data.js';
-import { CIKMIS_TYT, CIKMIS_TYT_DERSLER } from './cikmis-tyt-data.js';
-import { CIKMIS_AYT, CIKMIS_AYT_DERSLER } from './cikmis-ayt-data.js';
 // chart.js UMD olarak public/libs altinda yereldir (bare import static
 // yayinda cozulemez ve tum modulu oldururdu). UMD tum bilesenleri
 // kayitli gelir; yoksa radar cizilmez ama uygulama calismaya devam eder.
@@ -1674,7 +1672,7 @@ function startReviewQuiz(topicId) {
 }
 
 // ===== 📕 Yanlış Soru Defteri =====
-// Quiz ve çıkmış sorularda yanlış cevaplanan sorular anlık görüntüyle +
+// Quiz'de yanlış cevaplanan sorular anlık görüntüyle +
 // nadirlik takvimiyle buraya düşer: ilk tekrar +3g, sonra +7g, sonra +15g.
 // Tekrar turunda doğru yapılan kayıt temizlenir, yine yanlış olursa genel
 // takvimde bir adım daha uzatılarak kayıt kalır.
@@ -2501,73 +2499,8 @@ const FALLBACK_QUESTIONS = [
   { prompt: 'Konu çalışırken not almak neden faydalıdır?', options: ['Tekrarı kolaylaştırır', 'Zaman kaybıdır', 'Gerek yoktur', 'Kafa karıştırır'], answer: 0 },
 ];
 
-function cikmisDataForLevel(level) {
-  return level === 'ayt'
-    ? { pool: CIKMIS_AYT, dersler: CIKMIS_AYT_DERSLER }
-    : { pool: CIKMIS_TYT, dersler: CIKMIS_TYT_DERSLER };
-}
-
 function getQuestionsForTopic(topicId) {
-  if (typeof topicId === 'string' && topicId.startsWith('cikmis-')) {
-    const level = topicId.startsWith('cikmis-ayt-') ? 'ayt' : 'tyt';
-    const { pool, dersler } = cikmisDataForLevel(level);
-    const ders = quizState.cikmisDers
-      || (dersler || []).find((d) => `cikmis-${level}-${d.slug}` === topicId)?.ders;
-    const list = (ders && pool[ders]) || [];
-    const tag = level.toUpperCase();
-    return list.map((q) => ({ prompt: `[${q.year} ${tag}] ${q.prompt}`, options: q.options.slice(), answer: q.answer }));
-  }
   return QUESTION_BANK[topicId] || FALLBACK_QUESTIONS;
-}
-
-const CIKMIS_SUBJECT = 'Çıkmış Sorular';
-
-function cikmisDisplayName(topicId, cikmisDers) {
-  if (cikmisDers) return `Çıkmış Sorular • ${cikmisDers}`;
-  for (const level of ['tyt', 'ayt']) {
-    const found = (cikmisDataForLevel(level).dersler || []).find((d) => `cikmis-${level}-${d.slug}` === topicId);
-    if (found) return `Çıkmış Sorular • ${found.ders}`;
-  }
-  return topicId;
-}
-
-function startCikmisQuiz(ders) {
-  const level = AppState.activeLevel === 'ayt' ? 'ayt' : 'tyt';
-  const { pool, dersler } = cikmisDataForLevel(level);
-  const list = ((pool || {})[ders] || []).slice();
-  if (!list.length) return;
-  for (let i = list.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [list[i], list[j]] = [list[j], list[i]];
-  }
-  const slug = ((dersler || []).find((d) => d.ders === ders)?.slug)
-    || ders.toLocaleLowerCase('tr').replace(/[^a-zçğıöşü]+/g, '');
-  const tag = level.toUpperCase();
-  // Dersin tüm çıkmış soruları tek testte (yeni yıllar eklenince havuz otomatik büyür).
-  // Sonuçlar bitince otomatik kaydedilir (ilerleme + XP + geçmiş).
-  quizState = {
-    questions: list.map((q) => ({
-      prompt: `[${q.year} ${tag}] ${q.prompt}`,
-      options: q.options.slice(),
-      answer: q.answer,
-    })),
-    currentIndex: 0,
-    correctCount: 0,
-    selectedOption: null,
-    confidence: null,
-    topicId: `cikmis-${level}-${slug}`,
-    cikmisDers: ders,
-  };
-
-  if ($('quizSetup')) $('quizSetup').style.display = 'none';
-  if ($('quizResult')) $('quizResult').style.display = 'none';
-  if ($('quizActive')) $('quizActive').style.display = '';
-  if ($('quizNextBtn')) $('quizNextBtn').style.display = 'none';
-
-  const qualityBox = $('qualityBox');
-  if (qualityBox) qualityBox.style.display = '';
-
-  renderQuizQuestion();
 }
 
 let quizState = {
@@ -2587,9 +2520,6 @@ function quizSubjectsForLevel(level) {
   getAllTopics().filter((t) => t.level === level).forEach((t) => {
     if (!seen.includes(t.subject)) seen.push(t.subject);
   });
-  if ((level === 'tyt' || level === 'ayt') && (cikmisDataForLevel(level).dersler || []).length) {
-    seen.push(CIKMIS_SUBJECT);
-  }
   return seen;
 }
 
@@ -2607,10 +2537,8 @@ function renderQuizSubjects() {
   quizSubjectsForLevel(AppState.activeLevel).forEach((subject) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'quiz-subject-btn'
-      + (subject === quizSelectedSubject ? ' selected' : '')
-      + (subject === CIKMIS_SUBJECT ? ' quiz-subject-cikmis' : '');
-    btn.innerHTML = `<span class="quiz-subject-icon">${CLASS_ICONS[subject] || (subject === CIKMIS_SUBJECT ? '📜' : '📚')}</span><span>${subject}</span>`;
+    btn.className = 'quiz-subject-btn' + (subject === quizSelectedSubject ? ' selected' : '');
+    btn.innerHTML = `<span class="quiz-subject-icon">${CLASS_ICONS[subject] || '📚'}</span><span>${subject}</span>`;
     btn.onclick = () => {
       quizSelectedSubject = subject;
       list.querySelectorAll('.quiz-subject-btn').forEach((b) => b.classList.remove('selected'));
@@ -2628,26 +2556,6 @@ function renderQuizTopics(animate = false) {
   const titleEl = $('quizTopicPaneTitle');
   const hintEl = $('quizHint');
   const startBtn = $('quizStartBtn');
-  if (quizSelectedSubject === CIKMIS_SUBJECT) {
-    const level = AppState.activeLevel;
-    const { dersler } = cikmisDataForLevel(level);
-    if (titleEl) titleEl.textContent = `2️⃣ Çıkmış Ders Seç (${level.toUpperCase()})`;
-    if (hintEl) hintEl.textContent = '📜 Çıkmış sorulardan bir ders seç, test hemen başlasın.';
-    if (startBtn) startBtn.disabled = true;
-    (dersler || []).forEach((d, i) => {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = 'quiz-topic-card';
-      if (animate) card.style.animationDelay = `${Math.min(i * 45, 600)}ms`;
-      card.innerHTML = `<span class="quiz-topic-icon">${d.icon || '📜'}</span><span>${d.ders}</span>`;
-      card.onclick = () => startCikmisQuiz(d.ders);
-      pane.appendChild(card);
-    });
-    if (!(dersler || []).length) {
-      pane.innerHTML = '<div class="quiz-topics-empty">Bu seviyede çıkmış soru bulunamadı.</div>';
-    }
-    return;
-  }
   if (titleEl) titleEl.textContent = '2️⃣ Konu';
   if (hintEl) hintEl.textContent = '📌 Sınav, seçtiğin genel konudan karışık sorular içerir.';
   if (startBtn) startBtn.disabled = false;
@@ -2701,8 +2609,7 @@ function initQuizPage() {
   const retryBtn = $('quizRetryBtn');
   if (retryBtn) {
     retryBtn.onclick = () => {
-      if (quizState.cikmisDers) startCikmisQuiz(quizState.cikmisDers);
-      else if (quizState.topicId) startQuiz(quizState.topicId);
+      if (quizState.topicId) startQuiz(quizState.topicId);
     };
   }
 
@@ -2736,6 +2643,7 @@ function startQuiz(topicId) {
     selectedOption: null,
     confidence: null,
     topicId,
+    debriefItems: [],
   };
 
   if ($('quizSetup')) $('quizSetup').style.display = 'none';
@@ -2785,11 +2693,10 @@ function renderQuizQuestion() {
     if ($('quizJokerCount')) $('quizJokerCount').textContent = jokerState.jokerAvailable || 0;
   }
 
-  // Reset confidence selection (çıkmış sorularda güven adımı yoktur)
+  // Reset confidence selection
   quizState.confidence = null;
   const confidenceContainer = $('quizConfidence');
-  const isCikmis = !!quizState.cikmisDers;
-  if (confidenceContainer) confidenceContainer.style.display = isCikmis ? 'none' : '';
+  if (confidenceContainer) confidenceContainer.style.display = '';
   confidenceContainer?.querySelectorAll('.quiz-confidence-btn').forEach((btn) => {
     btn.classList.remove('selected');
     btn.disabled = false;
@@ -2872,8 +2779,8 @@ function selectConfidence(level) {
 function updateQuizNextButton() {
   const nextBtn = $('quizNextBtn');
   if (!nextBtn) return;
-  // Çıkmış sorularda güven seçimi yoktur: şık seçilince ilerlenir.
-  const needConfidence = !quizState.cikmisDers;
+  // Güven seçimi yapılmadan ilerlenmez.
+  const needConfidence = true;
   if (quizState.selectedOption === null || (needConfidence && !quizState.confidence)) {
     nextBtn.style.display = 'none';
     return;
@@ -2890,8 +2797,8 @@ function saveMetacognitionRecord() {
   const topic = getAllTopics().find((t) => t.id === quizState.topicId);
   const record = {
     topicId: quizState.topicId,
-    subject: topic?.subject || quizState.cikmisDers || 'Genel',
-    level: topic?.level || (typeof quizState.topicId === 'string' && quizState.topicId.startsWith('cikmis-ayt-') ? 'ayt' : 'tyt'),
+    subject: topic?.subject || 'Genel',
+    level: topic?.level || 'tyt',
     prompt: question?.prompt || '',
     isCorrect: quizState.selectedOption === question.answer,
     confidence: quizState.confidence,
@@ -2902,8 +2809,109 @@ function saveMetacognitionRecord() {
   writeStorage(STORAGE_KEYS.metacognition, data);
 }
 
+// ===== 🧠 Düşünceni Hata Ayıkla (Sokratik AI Debrief) =====
+// "Yüksek Güven" işaretleyip yanlış yapılan sorular sonuç kartında listelenir;
+// buton modal açar, /api/debug-thinking'ten Sokratik ipucu getirir.
+
+function collectDebriefItem() {
+  const question = quizState.questions[quizState.currentIndex];
+  if (!question || quizState.confidence !== 'high') return;
+  if (quizState.selectedOption === null || quizState.selectedOption === question.answer) return;
+  quizState.debriefItems = quizState.debriefItems || [];
+  quizState.debriefItems.push({
+    prompt: question.prompt,
+    options: question.options,
+    answer: question.answer,
+    selected: quizState.selectedOption,
+  });
+}
+
+function renderDebrief(items) {
+  const box = $('debriefBox');
+  const list = $('debriefList');
+  if (!box || !list) return;
+  list.innerHTML = '';
+  if (!items.length) {
+    box.style.display = 'none';
+    return;
+  }
+  items.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'debrief-item';
+    const text = document.createElement('span');
+    text.className = 'debrief-question';
+    text.textContent = item.prompt;
+    text.title = item.prompt;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'debrief-btn';
+    btn.textContent = '🧠 Archie ile Mantık Hatasını Bul';
+    btn.onclick = () => openDebriefModal(item);
+    row.appendChild(text);
+    row.appendChild(btn);
+    list.appendChild(row);
+  });
+  box.style.display = '';
+}
+
+function openDebriefModal(item) {
+  document.getElementById('archieDebriefOverlay')?.remove();
+  const overlay = document.createElement('div');
+  overlay.className = 'archie-debrief-overlay';
+  overlay.id = 'archieDebriefOverlay';
+  overlay.innerHTML = `
+    <div class="archie-debrief-modal" role="dialog" aria-modal="true" aria-label="Archie ile Mantık Hatasını Bul">
+      <button type="button" class="archie-debrief-close" aria-label="Kapat">✕</button>
+      <div class="archie-debrief-head">🧠 Archie ile Mantık Hatasını Bul</div>
+      <div class="archie-debrief-question"></div>
+      <div class="archie-debrief-answers">
+        <span class="archie-debrief-wrong">Senin cevabın: </span>
+        <span class="archie-debrief-right">Doğru cevap: </span>
+      </div>
+      <div class="archie-debrief-hint">🧠 Archie düşünüyor…</div>
+      <div class="archie-debrief-error" style="display:none;"></div>
+    </div>`;
+  overlay.querySelector('.archie-debrief-question').textContent = item.prompt;
+  overlay.querySelector('.archie-debrief-wrong').textContent = `Senin cevabın: ${item.options[item.selected]}`;
+  overlay.querySelector('.archie-debrief-right').textContent = `Doğru cevap: ${item.options[item.answer]}`;
+  const close = () => overlay.remove();
+  overlay.querySelector('.archie-debrief-close').onclick = close;
+  overlay.onclick = (e) => { if (e.target === overlay) close(); };
+  document.body.appendChild(overlay);
+
+  const hintEl = overlay.querySelector('.archie-debrief-hint');
+  const errEl = overlay.querySelector('.archie-debrief-error');
+
+  (async () => {
+    try {
+      const res = await fetch('/api/debug-thinking', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          questionText: item.prompt,
+          userAnswer: item.options[item.selected],
+          correctAnswer: item.options[item.answer],
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.hint) {
+        hintEl.style.display = 'none';
+        errEl.style.display = '';
+        errEl.textContent = data.error || '⚠️ Archie’ye şu anda ulaşılamıyor. Lütfen daha sonra tekrar dene.';
+        return;
+      }
+      hintEl.textContent = `💡 ${data.hint}`;
+    } catch {
+      hintEl.style.display = 'none';
+      errEl.style.display = '';
+      errEl.textContent = '⚠️ Bağlantı hatası: Archie’ye şu anda ulaşılamıyor. Lütfen daha sonra tekrar dene.';
+    }
+  })();
+}
+
 function nextQuestion() {
   saveMetacognitionRecord();
+  collectDebriefItem();
   if (quizState.currentIndex + 1 >= quizState.questions.length) {
     finishQuiz();
     return;
@@ -2933,6 +2941,7 @@ function finishQuiz() {
     if ($('quizResultIcon')) $('quizResultIcon').textContent = accuracy >= 70 ? '📕✨' : '📕';
     if ($('quizResultTitle')) $('quizResultTitle').textContent = accuracy >= 70 ? 'Defter temizleniyor!' : 'Bir daha dene!';
     if ($('quizResultText')) $('quizResultText').textContent = `Yanlış defterinde ${correct}/${total} doğru yaptın (${accuracy}%) · ${wbTopicNames}. +${wbXp} XP!`;
+    renderDebrief(quizState.debriefItems || []);
     if ($('quizRetryBtn')) $('quizRetryBtn').style.display = 'none';
     if (typeof awardWeakQuizOysters === 'function') awardWeakQuizOysters(correct, total, accuracy);
     renderDashboardWrongBook();
@@ -2969,9 +2978,7 @@ function finishQuiz() {
   if ($('quizActive')) $('quizActive').style.display = 'none';
   if ($('quizResult')) $('quizResult').style.display = '';
 
-  const topicName = quizState.cikmisDers
-    ? cikmisDisplayName(quizState.topicId, quizState.cikmisDers)
-    : (getAllTopics().find((t) => t.id === quizState.topicId)?.name || quizState.topicId);
+  const topicName = getAllTopics().find((t) => t.id === quizState.topicId)?.name || quizState.topicId;
 
   if ($('quizResultIcon')) {
     $('quizResultIcon').textContent = accuracy >= 70 ? '🏆' : accuracy >= 40 ? '👍' : '📚';
@@ -2982,6 +2989,7 @@ function finishQuiz() {
   if ($('quizResultText')) {
     $('quizResultText').textContent = `${topicName} konusunda ${correct}/${total} doğru yaptın (${accuracy}%). +${xpEarned} XP!`;
   }
+  renderDebrief(quizState.debriefItems || []);
 
   // SM-2 Quality Rating
   renderQualitySelection(quizState.topicId, accuracy);
@@ -6817,6 +6825,123 @@ function deficitHealth(deficit, perUnit) {
   return deficit === 0 ? 100 : Math.max(0, 100 - deficit * perUnit);
 }
 
+// ===== 🌊 Kaçan (balık) / Solan (mercan) canlılar: popup + envanterden kaldırma =====
+// STRESTE → LOST geçişi anında canlı akvaryum envanterinden silinir; geri
+// kazanmanın tek yolu sandıklardan (balık/mercan) yeniden çıkmaktır.
+const pendingCreatureLosses = [];
+let creatureLossProcessTimer = null;
+
+function queueCreatureLoss(creature) {
+  if (!creature || pendingCreatureLosses.some((c) => c.id === creature.id)) return;
+  pendingCreatureLosses.push(creature);
+  if (creatureLossProcessTimer) return;
+  creatureLossProcessTimer = setTimeout(function () {
+    creatureLossProcessTimer = null;
+    processCreatureLosses();
+  }, 0);
+}
+
+function creatureIdForKind(kind, category) {
+  if (!kind || !kind.name) return null;
+  const lookup = category === 'fish' ? FISH_ENTRY_TO_CREATURE : CORAL_ENTRY_TO_CREATURE;
+  return lookup[kind.name] || null;
+}
+
+// Eski kayıtlarda LOST duruma düşmüş ama envanterde duran canlıları yakalar
+// (özellik eklenmeden önce kaçanlar): envanterden siler + popup gösterir.
+function sweepLostCreaturesFromInventory() {
+  const states = getCreatureStates();
+  const lostIds = new Set(
+    CREATURE_STATE_MACHINES
+      .filter((c) => (states[c.id] || {}).state === 'LOST')
+      .map((c) => c.id),
+  );
+  if (!lostIds.size) return;
+  const aq = getAquarium();
+  const present = new Set();
+  aq.fish.forEach((f) => {
+    const id = creatureIdForKind(f.kind, 'fish');
+    if (id && lostIds.has(id)) present.add(id);
+  });
+  aq.corals.forEach((c) => {
+    const id = creatureIdForKind(c.kind, 'coral');
+    if (id && lostIds.has(id)) present.add(id);
+  });
+  present.forEach((id) => {
+    const creature = CREATURE_STATE_MACHINES.find((c) => c.id === id);
+    if (creature) queueCreatureLoss(creature);
+  });
+}
+
+function processCreatureLosses() {
+  if (!pendingCreatureLosses.length) return;
+  const lost = pendingCreatureLosses.splice(0);
+  const lostIds = new Set(lost.map((c) => c.id));
+  const aq = getAquarium();
+  const beforeFish = aq.fish.length;
+  const beforeCorals = aq.corals.length;
+  aq.fish = aq.fish.filter((f) => !lostIds.has(creatureIdForKind(f.kind, 'fish')));
+  aq.corals = aq.corals.filter((c) => !lostIds.has(creatureIdForKind(c.kind, 'coral')));
+  // Envanterde hiç yoksa (hiç sahip olunmamış) popup çıkarmadan geç.
+  if (aq.fish.length === beforeFish && aq.corals.length === beforeCorals) return;
+  saveAquarium(aq);
+  playAppSound('wrong');
+  // Raporu kalıcı yaz: sayfa yenilenirse popup bir sonraki açılışta tekrar gösterilir.
+  writeStorage(LOSS_REPORT_KEY, {
+    at: Date.now(),
+    items: lost.map((c) => ({ id: c.id, message: c.messages.lost, lossType: c.loss_type })),
+  });
+  showCreatureLossPopup(lost);
+  if (AppState.activePage === 'aquarium') renderAquarium();
+}
+
+const LOSS_REPORT_KEY = 'archie.ecosystem.lossReport';
+const LOSS_REPORT_TTL_MS = 10 * 60 * 1000;
+
+function showPendingCreatureLossReport() {
+  const report = readStorage(LOSS_REPORT_KEY, null);
+  if (!report || !Array.isArray(report.items) || !report.items.length) return;
+  if (Date.now() - (report.at || 0) > LOSS_REPORT_TTL_MS) {
+    writeStorage(LOSS_REPORT_KEY, null);
+    return;
+  }
+  // Rapor okundu; tekrar açılışta bir daha gösterilmesin.
+  writeStorage(LOSS_REPORT_KEY, null);
+  const creatures = report.items
+    .map((item) => CREATURE_STATE_MACHINES.find((c) => c.id === item.id))
+    .filter(Boolean);
+  if (creatures.length) showCreatureLossPopup(creatures);
+}
+
+function showCreatureLossPopup(lost) {
+  document.getElementById('creatureLossOverlay')?.remove();
+  const overlay = document.createElement('div');
+  overlay.className = 'creature-loss-overlay';
+  overlay.id = 'creatureLossOverlay';
+  const items = lost.map((c) => {
+    const icon = c.loss_type === 'fled' ? '🌊' : '🪸';
+    const chest = c.loss_type === 'fled' ? '🎁 Balık Sandığı' : '🪸 Mercan Sandığı';
+    return '<div class="creature-loss-item">' +
+      '<span class="creature-loss-icon">' + icon + '</span>' +
+      '<div class="creature-loss-text">' +
+        '<strong>' + c.messages.lost + '</strong>' +
+        '<span>Akvaryumundan kaldırıldı. İhtiyacını karşılayıp formuna döndürsen bile geri gelmesi için ' + chest + ' açman gerekiyor.</span>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+  overlay.innerHTML = '<div class="creature-loss-modal" role="dialog" aria-modal="true" aria-label="Kayıp canlı bildirimi">' +
+    '<button type="button" class="creature-loss-close" aria-label="Kapat">✕</button>' +
+    '<div class="creature-loss-head">😢 Akvaryumundan bir canlı ayrıldı</div>' +
+    items +
+    '<button type="button" class="creature-loss-ok">Anladım</button>' +
+  '</div>';
+  const close = () => overlay.remove();
+  overlay.querySelector('.creature-loss-close').onclick = close;
+  overlay.querySelector('.creature-loss-ok').onclick = close;
+  overlay.onclick = (e) => { if (e.target === overlay) close(); };
+  document.body.appendChild(overlay);
+}
+
 // Her canlının ihtiyacını gerçek verilerden hesaplar: health (0-100), güncel
 // değer, hedef ve gereksinim metni. Kullanıcı ihtiyacı karşıladığında health
 // 100'e ulaşır ve canlı HEALTHY'ye döner (grace/state makinesiyle).
@@ -7095,6 +7220,8 @@ function getCreatureHealthInfo(creature) {
     } else if (entry.state === 'STRESTE') {
       if (graceStartedAt && (now - new Date(graceStartedAt).getTime()) > graceMs) {
         newState = 'LOST';
+        // Stresten kurtulamayan canlı kaçar/solar: envanterden düşer.
+        queueCreatureLoss(creature);
       }
     }
   }
@@ -7385,6 +7512,8 @@ function renderAquarium() {
   if (!scene) return;
   const saved = readStorage(STORAGE_KEYS.timerPomodoro, null);
   const sessions = saved && typeof saved.sessionCount === 'number' ? saved.sessionCount : 0;
+  // LOST ama envanterde duran eski canlıları temizle (bir kez; silinince tekrar tetiklenmez).
+  sweepLostCreaturesFromInventory();
   const aq = syncAquarium(sessions, false);
 
   // Canlı sprite'ları temsilci durumlarına göre sınıflandır (solgun/kayıp).
@@ -8129,6 +8258,8 @@ function init() {
     hideAuthOverlay();
     showPage(previewPage || 'dashboard');
     renderAll();
+    // Kayıp raporu varsa (ör. popup görünmeden sayfa yenilendiyse) tekrar göster.
+    setTimeout(showPendingCreatureLossReport, 400);
   } else {
     showAuthOverlay();
   }

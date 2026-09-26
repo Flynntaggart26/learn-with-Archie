@@ -43,6 +43,7 @@ export function App(): ReactElement {
       if (!userId) {
         return;
       }
+      let firstError: unknown = null;
       for (const entry of entries) {
         try {
           if (entry.type === 'session') {
@@ -82,10 +83,47 @@ export function App(): ReactElement {
               mastery_after: payload.masteryAfter,
             });
             if (error) throw error;
+          } else if (entry.type === 'mastery') {
+            const payload = entry.payload as { topicId: string; probability: number; lastUpdated: string; attempts: number };
+            const { error } = await supabase.from('mastery_states').upsert(
+              {
+                user_id: userId,
+                topic_id: payload.topicId,
+                probability: payload.probability,
+                last_updated: payload.lastUpdated,
+                attempts: payload.attempts,
+              },
+              { onConflict: 'user_id,topic_id' },
+            );
+            if (error) throw error;
+          } else if (entry.type === 'sm2') {
+            const payload = entry.payload as { topicId: string; easinessFactor: number; intervalDays: number; repetitions: number; dueDate: string; lastReviewedAt: string | null };
+            const { error } = await supabase.from('sm2_cards').upsert(
+              {
+                user_id: userId,
+                topic_id: payload.topicId,
+                easiness_factor: payload.easinessFactor,
+                interval_days: payload.intervalDays,
+                repetitions: payload.repetitions,
+                due_date: payload.dueDate,
+                last_reviewed_at: payload.lastReviewedAt,
+              },
+              { onConflict: 'user_id,topic_id' },
+            );
+            if (error) throw error;
           }
         } catch (e) {
+          if (!firstError) {
+            firstError = e;
+          }
           window.dispatchEvent(new CustomEvent('archie:sync-error', { detail: e }));
         }
+      }
+      // Throw if any entry failed so flushToSupabase keeps the whole batch
+      // pending for retry. All upserts are idempotent, so retrying the
+      // already-succeeded entries is harmless and prevents silent data loss.
+      if (firstError) {
+        throw firstError;
       }
     };
 

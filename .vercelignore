@@ -1,4 +1,5 @@
-# Vercel: don't upload local build artifacts or deps — Vercel runs npm install + npm run build itself
+# Vercel: don't upload local build artifacts or deps — Vercel runs the static build
+# (node scripts/vercel-static-build.cjs, zero deps) itself; api/ is kept as serverless functions.
 node_modules/
 dist/
 .git/

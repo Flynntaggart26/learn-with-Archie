@@ -1,4 +1,6 @@
 import type {
+  MasteryState,
+  Sm2Card,
   StudySession,
   SyncQueueEntry,
   TimerResult,
@@ -6,10 +8,17 @@ import type {
 } from '../types';
 
 const DB_NAME = 'learn-with-archie';
-const DB_VERSION = 1;
+// v2 is additive: same store name + keyPath, onupgradeneeded only creates the
+// store when missing, so v1 queued entries are preserved untouched.
+const DB_VERSION = 2;
 const STORE_NAME = 'sync_queue';
 
-type QueuePayload = StudySession | TimerResult | TopicAttempt;
+type QueuePayload =
+  | StudySession
+  | TimerResult
+  | TopicAttempt
+  | MasteryState
+  | Sm2Card;
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {

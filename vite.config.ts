@@ -43,18 +43,30 @@ const debugThinkingApiPlugin = (): Plugin => ({
           if (fileEnv.DEEPSEEK_API_KEY) process.env.DEEPSEEK_API_KEY = fileEnv.DEEPSEEK_API_KEY;
         }
         // @ts-ignore — plain ESM serverless modulu, tip dosyasi yok
-        const { getDebriefHint } = await import('./api/debug-thinking.js');
+        const { getDebriefHint, checkDebriefRateLimit } = await import('./api/debug-thinking.js');
         if (req.method !== 'POST') {
           json(405, { error: 'Sadece POST istekleri kabul edilir.', code: 'METHOD_NOT_ALLOWED' });
           return;
         }
         try {
+          const { questionText, userAnswer, correctAnswer } = body as { questionText?: unknown; userAnswer?: unknown; correctAnswer?: unknown };
+          if (typeof questionText !== 'string' || !questionText.trim()
+            || typeof userAnswer !== 'string' || !userAnswer.trim()
+            || typeof correctAnswer !== 'string' || !correctAnswer.trim()) {
+            json(400, { error: 'questionText, userAnswer ve correctAnswer zorunludur.', code: 'INVALID_BODY' });
+            return;
+          }
+          if (typeof checkDebriefRateLimit === 'function' && !checkDebriefRateLimit()) {
+            json(429, { error: 'Çok fazla istek gönderildi. Lütfen bir dakika sonra tekrar dene.', code: 'RATE_LIMITED' });
+            return;
+          }
           const hint = await getDebriefHint(body as { questionText: string; userAnswer: string; correctAnswer: string });
           json(200, { hint });
         } catch (err) {
           const code = (err as { code?: string })?.code || 'UNKNOWN';
-          json(code === 'NO_API_KEY' ? 500 : 502, {
-            error: code === 'NO_API_KEY'
+          const status = code === 'NO_API_KEY' ? 500 : code === 'RATE_LIMITED' ? 429 : code === 'DEEPSEEK_TIMEOUT' ? 504 : 502;
+          json(status, {
+            error: code === 'NO_API_KEY' || code === 'RATE_LIMITED'
               ? (err as Error).message
               : 'Archie’ye şu anda ulaşılamıyor. Lütfen daha sonra tekrar dene.',
             code,

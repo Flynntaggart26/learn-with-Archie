@@ -74,14 +74,42 @@ export function getAttempts(): AttemptRecord[] {
 }
 
 /**
+ * Best-effort background sync to the IndexedDB outbox (flushed to Supabase
+ * when online). Never throws and never blocks the localStorage source of
+ * truth, so themes, pages, images and animations keep working offline.
+ */
+function queueSyncInBackground(
+  type: 'attempt' | 'mastery' | 'sm2',
+  payload: unknown,
+): void {
+  try {
+    void import('./syncQueue')
+      .then((mod) =>
+        mod.enqueueMutation(
+          type,
+          payload as Parameters<typeof mod.enqueueMutation>[1],
+        ),
+      )
+      .catch(() => {
+        // ignore: local data is already safely persisted above
+      });
+  } catch {
+    // ignore synchronous import errors (e.g. non-browser env)
+  }
+}
+
+/**
  * Records a quiz attempt for a topic, persisting it and updating the
  * cumulative accuracy used by the mastery matrix.
  */
 export function recordAttempt(topicId: string, correct: boolean, accuracy: number): void {
+  const masteryBefore = getMasteryProbability(topicId);
+  const timestamp = new Date().toISOString();
+
   const attempts = getAttempts();
   attempts.push({
     topicId,
-    timestamp: new Date().toISOString(),
+    timestamp,
     correct,
     accuracy,
   });
@@ -97,6 +125,22 @@ export function recordAttempt(topicId: string, correct: boolean, accuracy: numbe
   accuracies[topicId] = current;
   writeJSON(HISTORY_KEY, accuracies);
   emitStatsUpdated();
+
+  const masteryAfter = getMasteryProbability(topicId);
+  queueSyncInBackground('attempt', {
+    topicId,
+    timestamp,
+    correct,
+    accuracy,
+    masteryBefore,
+    masteryAfter,
+  });
+  queueSyncInBackground('mastery', {
+    topicId,
+    probability: masteryAfter,
+    lastUpdated: timestamp,
+    attempts: current.total,
+  });
 }
 
 /**
@@ -113,6 +157,8 @@ export function recordReview(topicId: string, quality: number): Sm2ReviewResult 
   reviews[topicId] = result.card;
   writeJSON(REVIEWS_KEY, reviews);
   emitStatsUpdated();
+
+  queueSyncInBackground('sm2', result.card);
 
   return result;
 }

@@ -48,8 +48,10 @@ export interface StudySession {
 
 export interface SyncQueueEntry {
   id: string;
-  type: 'session' | 'timer' | 'attempt';
-  payload: StudySession | TimerResult | TopicAttempt;
+  // 'mastery' | 'sm2' are additive — older 'session' | 'timer' | 'attempt'
+  // entries already stored in IndexedDB remain valid and readable.
+  type: 'session' | 'timer' | 'attempt' | 'mastery' | 'sm2';
+  payload: StudySession | TimerResult | TopicAttempt | MasteryState | Sm2Card;
   createdAt: string;
   synced: boolean;
 }

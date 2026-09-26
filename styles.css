@@ -11993,6 +11993,25 @@ body.dark-mode .dash-quick-random { background: rgba(8, 60, 92, 0.8) !important;
 body.dark-mode .dash-quick-empty { color: #8FC3DC !important; }
 body.dark-mode #dashQuickDue { background: rgba(8, 60, 92, 0.8) !important; border-color: rgba(125, 211, 252, 0.24) !important; color: #9FE0FF !important; }
 
+/* 🎯 Yüksek Güven'de yanlış: defter kartında ve açılır pencerede vurgu.
+   Bu sorular yanlış olduğu için zaten defterde durur; burada 🎯 ile işaretlenir. */
+.dash-wrong-hc {
+  display: flex; align-items: center; gap: 10px;
+  margin-bottom: 10px; padding: 10px 14px;
+  border: 1.5px solid #FCA5A5; border-radius: 14px;
+  background: linear-gradient(145deg, #fff1f2, #ffe4e6);
+  color: #9f1239; font-size: 12px; font-weight: 800;
+}
+.dash-wrong-hc strong { font-size: 22px; font-weight: 900; color: #B91C1C; line-height: 1; }
+.dash-highconf {
+  flex: 0 0 auto; padding: 3px 8px; border-radius: 999px;
+  background: #fee2e2; color: #b91c1c; font-size: 11px; font-weight: 900; white-space: nowrap;
+  border: 1px solid #FCA5A5;
+}
+body.dark-mode .dash-wrong-hc { background: linear-gradient(145deg, rgba(69, 15, 15, 0.9), rgba(45, 8, 8, 0.9)) !important; border-color: rgba(248, 113, 113, 0.4) !important; color: #FECDD3 !important; }
+body.dark-mode .dash-wrong-hc strong { color: #FCA5A5 !important; }
+body.dark-mode .dash-highconf { background: rgba(127, 29, 29, 0.85) !important; color: #FCA5A5 !important; border-color: rgba(252, 165, 165, 0.5) !important; }
+
 /* ============================================================
    📕 DEFTER ÖZET + 🧑‍🏫 ÖĞRETMENE SOR v1 (2026-09-12)
    ============================================================ */
@@ -12118,7 +12137,7 @@ body.dark-mode #dashTeachDue { background: rgba(8, 60, 92, 0.8) !important; bord
   font-size: 13px; cursor: pointer;
 }
 .sheet-close:hover { background: rgba(255, 255, 255, 0.32); }
-.sheet-body { padding: 16px 18px 20px; overflow-y: auto; }
+.sheet-body { padding: 16px 18px 20px; overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
 .sheet-body .dash-review-row { cursor: pointer; }
 .sheet-solve { width: 100%; margin-top: 10px; }
 
@@ -13047,6 +13066,8 @@ body.dark-mode .eco-legend-lost { color: #ff5864; }
 .creature-loss-modal {
   position: relative;
   max-width: 420px; width: 100%;
+  max-height: 82vh;
+  display: flex; flex-direction: column;
   background: linear-gradient(180deg, #101d28, #0c1720);
   border: 1px solid rgba(125, 211, 252, .3);
   border-radius: 20px;
@@ -13057,13 +13078,19 @@ body.dark-mode .eco-legend-lost { color: #ff5864; }
   text-align: left;
 }
 @keyframes creatureLossPop { from { transform: scale(.94); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+/* Kayıp canlı listesi: başlık ve "Anladım" sabit kalır, liste dikey kayar. */
+.creature-loss-list {
+  flex: 1 1 auto; min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain;
+  padding-right: 4px; margin-right: -4px;
+}
 .creature-loss-close {
   position: absolute; top: 12px; right: 12px;
   background: none; border: none; color: #7d9cab;
   font-size: 16px; cursor: pointer; line-height: 1; padding: 6px;
 }
 .creature-loss-close:hover { color: #fff; }
-.creature-loss-head { font-size: 16px; font-weight: 800; color: #7dd3fc; margin-bottom: 14px; padding-right: 28px; }
+.creature-loss-head { flex: 0 0 auto; font-size: 16px; font-weight: 800; color: #7dd3fc; margin-bottom: 14px; padding-right: 28px; }
 .creature-loss-item {
   display: flex; align-items: flex-start; gap: 12px;
   background: rgba(15, 26, 34, .6);
@@ -13075,6 +13102,7 @@ body.dark-mode .eco-legend-lost { color: #ff5864; }
 .creature-loss-text strong { font-size: 13.5px; color: #fecdd3; line-height: 1.45; }
 .creature-loss-text span { font-size: 12px; color: #7d9cab; line-height: 1.5; }
 .creature-loss-ok {
+  flex: 0 0 auto;
   display: block; margin: 14px auto 0;
   font: inherit; font-size: 13px; font-weight: 800;
   color: #0b1620;

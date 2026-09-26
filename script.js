@@ -846,6 +846,7 @@ function initAuth() {
 // ===== Page Navigation =====
 function showPage(page) {
   if (page !== 'timer') stopTimerPageIntervals();
+  stopAllVoiceSessions();
   document.querySelectorAll('.dashboard-container, .controls, .roadmap-container, .selection-container, .chat-container, .quiz-container, .planner-container, .profile-container, .store-container, .timer-container, .aquarium-container, .deneme-container, .settings-container').forEach((el) => {
     el.style.display = 'none';
   });
@@ -1191,7 +1192,6 @@ function renderDashboard() {
   renderDashboardWrongBook();
   renderDailyGoals();
   renderLearningGain();
-  renderQuickTour();
   renderDefterOgretmen();
   renderLearningScience();
 }
@@ -1453,81 +1453,20 @@ function fragileGroup(entry) {
   return 'fresh';
 }
 
-// ===== ⚡ Tek Soruluk Hızlı Tur (öneri 4) =====
-// Vadesi gelen defter kayıtları kompakt buton listesi olarak dizilir;
-// birine basınca yalnızca O soru anında quiz'e düşer. Rastgele düğmesi
-// listeden körlemesine bir soru seçer.
-function renderQuickTour() {
-  const card = $('dashQuickCard');
-  const box = $('dashQuick');
-  if (!card || !box) return;
-  const now = Date.now();
-  const due = getWrongBook().filter((w) => w && w.prompt && Array.isArray(w.options) && Number.isInteger(w.answer) && (!w.nextAt || w.nextAt <= now));
-  if (!due.length) {
-    card.style.display = 'none';
-    return;
-  }
-  card.style.display = '';
-  if ($('dashQuickDue')) $('dashQuickDue').textContent = `${due.length} soru hazır`;
-  const shown = due.slice(0, 5);
-  box.innerHTML = `<div class="dash-quick-list">${shown.map((entry) => `
-    <button type="button" class="dash-quick-btn" data-quick="${entry.id}">
-      <span class="dash-quick-dot dot-${fragileGroup(entry)}"></span>
-      <strong>${(entry.prompt || '').slice(0, 52)}</strong>
-      <span class="dash-quick-go">Çöz ▶</span>
-    </button>`).join('')}
-    <button type="button" class="dash-quick-random" id="dashQuickRandom">🎲 Rastgele 1 soru</button>
-  </div>`;
-  box.querySelectorAll('[data-quick]').forEach((btn) => {
-    btn.onclick = () => {
-      try {
-        startWrongBookQuizSingle(btn.dataset.quick);
-      } catch (err) {
-        console.error('[hızlı tur] açılış hatası:', err);
-        showToast(`Soru açılamadı: ${err.message || 'bilinmeyen sorun'}`);
-      }
-    };
+// ===== 🎯 Yüksek Güven'de yanlış (Yanlış Soru Defteri entegrasyonu) =====
+// Öğrenci bir soruyu "Yüksek Güven" işaretleyip yanlış yaptıysa bu kayıt
+// metasilişsel günlükte tutulur. Defter kartı bu sayıyı öne çıkarır ve
+// ilgili defter satırlarını 🎯 ile işaretler.
+function getHighConfidenceWrong() {
+  const prompts = new Set();
+  let count = 0;
+  getMetacognitionRecords().forEach((r) => {
+    if (r && !r.isCorrect && r.confidence === 'high') {
+      count += 1;
+      if (r.prompt) prompts.add(r.prompt);
+    }
   });
-  const rnd = $('dashQuickRandom');
-  if (rnd) {
-    rnd.onclick = () => {
-      const pick = due[Math.floor(Math.random() * due.length)];
-      if (pick) {
-        try {
-          startWrongBookQuizSingle(pick.id);
-        } catch (err) {
-          console.error('[hızlı tur] açılış hatası:', err);
-          showToast(`Soru açılamadı: ${err.message || 'bilinmeyen sorun'}`);
-        }
-      }
-    };
-  }
-}
-
-function startWrongBookQuizSingle(recordId) {
-  const entry = getWrongBook().find((w) => w.id === recordId || wrongKey(w.topicId, w.prompt) === recordId);
-  if (!entry) { showToast('Kayıt bulunamadı 🌊'); return; }
-  const names = new Set();
-  const t = getAllTopics().find((tt) => tt.id === entry.topicId);
-  if (t) names.add(t.name);
-  quizState = {
-    questions: [{ ...entry, __id: entry.id }],
-    currentIndex: 0,
-    correctCount: 0,
-    selectedOption: null,
-    confidence: null,
-    topicId: null,
-    source: 'wrongbook',
-    wrongTopicNames: names,
-  };
-  showPage('quiz');
-  if ($('quizSetup')) $('quizSetup').style.display = 'none';
-  if ($('quizResult')) $('quizResult').style.display = 'none';
-  if ($('quizActive')) $('quizActive').style.display = '';
-  if ($('quizNextBtn')) $('quizNextBtn').style.display = 'none';
-  const qualityBox = $('qualityBox');
-  if (qualityBox) qualityBox.style.display = 'none';
-  renderQuizQuestion();
+  return { count, prompts };
 }
 
 // ===== 🧑‍🏫 Defterimi Öğretmene Sor (öneri 8) =====
@@ -1781,6 +1720,14 @@ function renderDashboardWrongBook() {
       <strong>${counts[key]}</strong>
       <span>${label}</span>
     </div>`;
+  // Yüksek güvenle işaretlenip yanlış yapılan sorular defterde 🎯 ile işaretlenir.
+  const { prompts: hcPrompts } = getHighConfidenceWrong();
+  const hcBanner = (n) => (n > 0 ? `
+    <div class="dash-wrong-hc">
+      <span class="dash-highconf">🎯</span>
+      <strong>${n}</strong>
+      <span>soru "Yüksek Güven" işaretlenip yanlış yapıldı</span>
+    </div>` : '');
   if (!valid.length) {
     // Defter boşken kart her zaman yerinde kalır; sıfır özeti + buton gösterilir.
     if ($('dashWrongDue')) $('dashWrongDue').textContent = 'defter boş';
@@ -1815,7 +1762,9 @@ function renderDashboardWrongBook() {
   // Sayfa asla uzamaz; liste yalnızca istek üzerine, kaydırmalı kutuda açılır.
   const counts = { fresh: 0, warn: 0, bad: 0 };
   rows.forEach(({ entry }) => { counts[fragileGroup(entry)] += 1; });
+  const hcCount = rows.filter(({ entry }) => hcPrompts.has(entry.prompt)).length;
   listEl.innerHTML = `
+    ${hcBanner(hcCount)}
     <div class="dash-wrong-chips">
       ${chip(counts, 'fresh', 'Taze')}
       ${chip(counts, 'warn', 'Israrcı')}
@@ -1842,13 +1791,14 @@ function renderDashboardWrongBook() {
         fresh: { icon: '🟡', title: 'Taze kayıtlar' },
       };
       const visible = rows.slice(0, DASH_REVIEWS_MAX * 2);
-      const body = ['bad', 'warn', 'fresh'].map((key) => {
+      const body = hcBanner(hcCount) + ['bad', 'warn', 'fresh'].map((key) => {
         const members = visible.filter(({ entry }) => fragileGroup(entry) === key);
         if (!members.length) return '';
         return `<div class="dash-wrong-group">
           <div class="dash-wrong-group-title dash-wrong-group-title-right">${groupMeta[key].icon} ${groupMeta[key].title} <b>${members.length}</b></div>
           ${members.map(({ entry, info }) => {
             const frag = fragileLabel(entry.misses || 1);
+            const hc = hcPrompts.has(entry.prompt);
             return `
           <div class="dash-review-row ${info.due ? 'due wrong' : ''}" data-wrong-open="${info.due ? 'due' : 'all'}" role="button" tabindex="0">
             <span class="dash-review-icon">📕</span>
@@ -1857,6 +1807,7 @@ function renderDashboardWrongBook() {
               <span>${entry.misses}. kez yanlış</span>
             </div>
             <span class="dash-review-badge ${info.due ? 'overdue' : ''}">${info.badge}</span>
+            ${hc ? '<span class="dash-highconf" title="Yüksek güvenle işaretlenip yanlış yapıldı">🎯</span>' : ''}
             <span class="dash-fragile ${frag.cls}">${frag.text}</span>
           </div>`;
           }).join('')}
@@ -4307,6 +4258,7 @@ function startSelectionChat(type) {
   playLessonIntro(() => {
     const level = selectionLevelFor(type);
     AppState.activeLevel = level;
+    AppState.activeTopicName = selectionTopicNameFor(type);
     if (type === 'teacher') {
       if ($('teacherSelection')) $('teacherSelection').style.display = 'none';
       if ($('teacherChat')) $('teacherChat').style.display = '';
@@ -4557,10 +4509,7 @@ function initTeacherChat() {
       const msg = input.value.trim();
       if (!msg) return;
       input.value = '';
-      addChatMessage('teacherMessages', msg, 'user');
-      setTimeout(() => {
-        addChatMessage('teacherMessages', generateTutorResponse(msg), 'ai');
-      }, 300);
+      submitChatMessage('teacher', msg);
     };
   }
 }
@@ -4633,13 +4582,7 @@ function initStudentChat() {
       const msg = input.value.trim();
       if (!msg) return;
       input.value = '';
-      addChatMessage('studentMessages', msg, 'user');
-      setTimeout(() => {
-        addChatMessage('studentMessages', generateStudentResponse(msg), 'ai');
-        // Feynman yöntemi: öğrenci gerçekten anlatım yaparsa (kısa mesajlar
-        // sayılmaz) AI değerlendirerek İstiridye ödülünü verir.
-        if (String(msg).trim().length >= 60) awardFeynmanOysters(msg, AppState.activeTopicName || null);
-      }, 300);
+      submitChatMessage('student', msg);
     };
   }
 }
@@ -4686,6 +4629,7 @@ function initChatModes(type) {
     if (form) form.hidden = mode !== 'chat';
     if (boardBox) boardBox.style.display = mode === 'board' ? '' : 'none';
     if (voicePanel) voicePanel.hidden = mode !== 'voice';
+    if (mode !== 'voice') stopVoiceSession(type);
     if (mode === 'board') {
       const penBtn = boardBox?.querySelector('.wb-tool[data-tool="pen"]');
       if (penBtn) penBtn.click();
@@ -4700,30 +4644,268 @@ function initChatModes(type) {
   setMode('chat');
 
   const voiceButton = $(`${type}VoiceModeBtn`);
+  if (voiceButton) initVoiceChat(type);
+}
+
+// ===== 🎙️ Sesli Sohbet v1 — Türkçe dinleme (STT) + Türkçe konuşma (TTS) =====
+// Akış: mikrofon → Türkçe konuşma tanıma (tr-TR) → sohbet mesajı → AI yanıtı
+// → Türkçe sesli okuma → yeniden dinleme. AI Öğretmen ve Öğrenci AI ortak kullanır.
+const VOICE_LANG = 'tr-TR';
+const voiceSessions = {
+  teacher: { active: false, recognition: null, emptyStreak: 0 },
+  student: { active: false, recognition: null, emptyStreak: 0 },
+};
+let cachedTurkishVoice = null;
+let voiceSupportReady = false;
+let missingVoiceWarned = false;
+
+function isSpeechRecognitionSupported() {
+  return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+}
+
+// Kurulu sesler arasından Türkçe olanı seçer (Microsoft Tolga/Filiz vb.).
+function refreshTurkishVoice() {
+  if (!('speechSynthesis' in window)) return null;
+  const voices = speechSynthesis.getVoices() || [];
+  cachedTurkishVoice =
+    voices.find((v) => /^tr([-_]|$)/i.test(v.lang || '')) ||
+    voices.find((v) => /t[uü]rk|tolga|filiz/i.test(v.name || '')) ||
+    null;
+  return cachedTurkishVoice;
+}
+
+function initVoiceSupport() {
+  if (voiceSupportReady || !('speechSynthesis' in window)) return;
+  voiceSupportReady = true;
+  refreshTurkishVoice();
+  try { speechSynthesis.addEventListener('voiceschanged', refreshTurkishVoice); } catch { /* yok say */ }
+}
+
+// Emoji ve biçim işaretlerini temizler; sesli okuma doğal dursun.
+function cleanForSpeech(text) {
+  return String(text || '')
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{2190}-\u{21FF}]/gu, ' ')
+    .replace(/[*_`#>~|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function speakTurkish(text, onEnd) {
+  const done = () => { if (typeof onEnd === 'function') onEnd(); };
+  const clean = cleanForSpeech(text);
+  if (!clean || !('speechSynthesis' in window)) { done(); return; }
+  try {
+    const u = new SpeechSynthesisUtterance(clean);
+    u.lang = VOICE_LANG;
+    const voice = cachedTurkishVoice || refreshTurkishVoice();
+    if (voice) u.voice = voice;
+    u.rate = 1;
+    u.pitch = 1;
+    u.volume = 1;
+    let finished = false;
+    let guard = null;
+    let poll = null;
+    const finishOnce = () => {
+      if (finished) return;
+      finished = true;
+      if (guard) clearTimeout(guard);
+      if (poll) clearInterval(poll);
+      done();
+    };
+    // onend bazı tarayıcılarda gelmeyebilir; uzunluğa göre emniyet zaman aşımı.
+    guard = setTimeout(finishOnce, Math.min(30000, 2500 + clean.length * 90));
+    u.onend = finishOnce;
+    u.onerror = finishOnce;
+    try { speechSynthesis.cancel(); } catch { /* yok say */ }
+    speechSynthesis.speak(u);
+    // Konuşma bitince (onend gelmese bile) döngü ilerlesin diye hafif yoklama.
+    const startedAt = Date.now();
+    poll = setInterval(() => {
+      if (Date.now() - startedAt < 700) return;
+      if (!speechSynthesis.speaking && !speechSynthesis.pending) finishOnce();
+    }, 300);
+    if (!voice) warnMissingTurkishVoice();
+  } catch { done(); }
+}
+
+function warnMissingTurkishVoice() {
+  if (missingVoiceWarned) return;
+  missingVoiceWarned = true;
+  if (typeof showToast === 'function') {
+    showToast('🔈 Türkçe ses paketi yok. Windows Ayarlar → Saat ve Dil → Konuşma’dan Türkçe ekle.');
+  }
+  console.warn('[sesli sohbet] Türkçe TTS sesi bulunamadı; Windows Türkçe konuşma paketi kurulmalı.');
+}
+
+function selectionTopicNameFor(type) {
+  const main = type === 'teacher' ? currentTeacherMainTopic : currentStudentMainTopic;
+  const sub = type === 'teacher' ? currentTeacherSubtopic : currentStudentSubtopic;
+  return (sub && sub.name) || (main && main.name) || null;
+}
+
+function voiceTopicLabel(type) {
+  return selectionTopicNameFor(type) || 'seçili konu';
+}
+
+function setVoiceStatus(type, text) {
   const status = $(`${type}VoiceModeStatus`);
-  if (voiceButton) {
-    voiceButton.onclick = () => {
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SpeechRecognition) {
-        if (status) status.textContent = 'Tarayıcın sesli girişi desteklemiyor.';
+  if (status) status.textContent = text;
+}
+
+function stopVoiceUi(type) {
+  const button = $(`${type}VoiceModeBtn`);
+  if (button) button.classList.remove('listening');
+}
+
+function stopVoiceSession(type, message) {
+  const session = voiceSessions[type];
+  if (!session) return;
+  session.active = false;
+  session.emptyStreak = 0;
+  if (session.recognition) {
+    try { session.recognition.abort(); } catch { /* yok say */ }
+    session.recognition = null;
+  }
+  try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch { /* yok say */ }
+  stopVoiceUi(type);
+  if (message) setVoiceStatus(type, message);
+}
+
+function stopAllVoiceSessions() {
+  stopVoiceSession('teacher');
+  stopVoiceSession('student');
+}
+
+function initVoiceChat(type) {
+  initVoiceSupport();
+  const button = $(`${type}VoiceModeBtn`);
+  if (!button) return;
+  button.onclick = () => toggleVoiceSession(type);
+}
+
+function toggleVoiceSession(type) {
+  const session = voiceSessions[type];
+  if (session.active) {
+    stopVoiceSession(type, 'Sesli sohbet durduruldu. Devam etmek için mikrofona dokun.');
+    return;
+  }
+  if (!isSpeechRecognitionSupported()) {
+    setVoiceStatus(type, 'Bu tarayıcı sesli girişi desteklemiyor. Chrome veya Edge dene.');
+    return;
+  }
+  if (!cachedTurkishVoice) refreshTurkishVoice();
+  session.active = true;
+  session.emptyStreak = 0;
+  const button = $(`${type}VoiceModeBtn`);
+  if (button) button.classList.add('listening');
+  // Öğretmen ilk turda seçili konuyu sesli tanıtır, sonra dinlemeye geçer.
+  if (type === 'teacher') {
+    const messages = $('teacherMessages');
+    const hasHistory = messages && messages.children.length > 0;
+    if (!hasHistory) {
+      const intro = `Merhaba! Ben Archie, AI öğretmenin. Bugün ${voiceTopicLabel('teacher')} konusunu birlikte çalışalım. Hazır olduğunda konuş, seni dinliyorum.`;
+      addChatMessage('teacherMessages', intro, 'ai');
+      setVoiceStatus(type, '🧑‍🏫 Archie konuşuyor…');
+      speakTurkish(intro, () => { if (session.active) startVoiceListening('teacher'); });
+      return;
+    }
+  }
+  startVoiceListening(type);
+}
+
+async function startVoiceListening(type) {
+  const session = voiceSessions[type];
+  if (!session || !session.active || session.recognition) return;
+  setVoiceStatus(type, '🎙️ Dinliyorum… konuşmaya başla.');
+  // Mikrofon izni: net hata mesajı için sor; takılırsa bekletme (tanıma da izin ister).
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+    const permission = await Promise.race([
+      navigator.mediaDevices.getUserMedia({ audio: true })
+        .then((stream) => { stream.getTracks().forEach((t) => t.stop()); return 'granted'; })
+        .catch(() => 'denied'),
+      new Promise((resolve) => setTimeout(() => resolve('timeout'), 3500)),
+    ]);
+    if (permission === 'denied') {
+      stopVoiceSession(type, 'Mikrofon izni verilmedi. Tarayıcı adres çubuğundan izin ver.');
+      return;
+    }
+  }
+  if (!session.active) return;
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recognition;
+  try { recognition = new SpeechRecognition(); }
+  catch { stopVoiceSession(type, 'Sesli giriş başlatılamadı.'); return; }
+  session.recognition = recognition;
+  recognition.lang = VOICE_LANG;
+  recognition.interimResults = true;
+  recognition.continuous = false;
+  recognition.maxAlternatives = 1;
+  let finalText = '';
+  recognition.onresult = (event) => {
+    let interim = '';
+    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      const result = event.results[i];
+      if (result.isFinal) finalText += result[0].transcript;
+      else interim += result[0].transcript;
+    }
+    const shown = (finalText || interim).trim();
+    if (shown) setVoiceStatus(type, `🎙️ “${shown.slice(0, 90)}”`);
+  };
+  recognition.onerror = (event) => {
+    const code = (event && event.error) || '';
+    if (code === 'not-allowed' || code === 'service-not-allowed') {
+      stopVoiceSession(type, 'Mikrofon izni yok. Tarayıcıdan izin ver.');
+    } else if (code !== 'no-speech' && code !== 'aborted') {
+      setVoiceStatus(type, `Ses tanıma hatası: ${code || 'bilinmeyen'}`);
+    }
+  };
+  recognition.onend = () => {
+    session.recognition = null;
+    if (!session.active) return;
+    const text = finalText.trim();
+    if (!text) {
+      session.emptyStreak += 1;
+      if (session.emptyStreak >= 3) {
+        stopVoiceSession(type, 'Ses duyulmadı. Devam etmek için mikrofona dokun.');
         return;
       }
-      const recognition = new SpeechRecognition();
-      recognition.lang = 'tr-TR';
-      recognition.interimResults = false;
-      voiceButton.classList.add('listening');
-      if (status) status.textContent = 'Seni dinliyorum...';
-      recognition.onresult = (event) => {
-        const transcript = event.results[0][0].transcript;
-        const input = $(`${type}Input`);
-        if (input) input.value = transcript;
-        if (status) status.textContent = 'Mesajın hazır, gönderebilirsin.';
-      };
-      recognition.onerror = () => { if (status) status.textContent = 'Mikrofon erişimi alınamadı.'; };
-      recognition.onend = () => voiceButton.classList.remove('listening');
-      recognition.start();
-    };
-  }
+      setTimeout(() => { if (session.active) startVoiceListening(type); }, 500);
+      return;
+    }
+    session.emptyStreak = 0;
+    handleVoiceTranscript(type, text);
+  };
+  try { recognition.start(); } catch { /* zaten başlatılmış olabilir */ }
+}
+
+function handleVoiceTranscript(type, text) {
+  const input = $(`${type}Input`);
+  if (input) input.value = '';
+  submitChatMessage(type, text, { speak: true });
+}
+
+// Yazılı ve sesli sohbetin ortak akışı: kullanıcı mesajı → AI yanıtı →
+// sesli sohbette Türkçe sesli okuma → yeniden dinleme.
+function submitChatMessage(type, text, opts) {
+  const msg = String(text || '').trim();
+  if (!msg) return;
+  const options = opts || {};
+  const containerId = type === 'teacher' ? 'teacherMessages' : 'studentMessages';
+  addChatMessage(containerId, msg, 'user');
+  const session = voiceSessions[type];
+  if (session && session.active) setVoiceStatus(type, '🤔 Archie düşünüyor…');
+  setTimeout(() => {
+    const reply = type === 'teacher' ? generateTutorResponse(msg) : generateStudentResponse(msg);
+    addChatMessage(containerId, reply, 'ai');
+    if (type === 'student' && msg.length >= 60) {
+      awardFeynmanOysters(msg, AppState.activeTopicName || selectionTopicNameFor('student'));
+    }
+    const active = voiceSessions[type] && voiceSessions[type].active;
+    if (options.speak || active) {
+      setVoiceStatus(type, '🧑‍🏫 Archie konuşuyor…');
+      speakTurkish(reply, () => { if (voiceSessions[type] && voiceSessions[type].active) startVoiceListening(type); });
+    }
+  }, 300);
 }
 
 function generateStudentResponse(msg) {
@@ -6370,7 +6552,7 @@ const CREATURE_STATE_MACHINES = [
   { id:'anomaly-bubble', name:'Anomali Balonu', old_name:'Zikzak Kâşif', category:'fish', rarity:'rare', target_metric:'error_journal_entries_per_week', target_threshold:{min:3,unit:'entries'}, check_window_days:7, grace_period_hours:48, loss_type:'fled', messages:{ warning:'⚠️ Anomali Balonu\'nun radarı sönümleniyor! Bu hafta yeterli hata kaydı girilmedi.', lost:'🌊 Anomali Balonu derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için Yanlış Soru Defterine en az 3 hata kaydet ve analiz et.' }},
   { id:'acoustic-parrotfish', name:'Akustik Papağanbalığı', old_name:'Feynman Papağanı', category:'fish', rarity:'epic', target_metric:'feynman_voice_recordings_per_week', target_threshold:{min:2,unit:'recordings',min_duration_seconds:60}, check_window_days:7, grace_period_hours:72, loss_type:'fled', messages:{ warning:'⚠️ Akustik Papağanbalığı sessizleşiyor! Bu hafta yeterli sesli anlatım yapılmadı.', lost:'🌊 Akustik Papağanbalığı derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için bir konuyu 60+ saniye boyunca sesli anlat ve kaydet.' }},
   { id:'marathon-grouper', name:'Maraton Orfozu', old_name:'Sabır Orfozu', category:'fish', rarity:'epic', target_metric:'study_streak_days', target_threshold:{min:3,unit:'days'}, check_window_days:7, grace_period_hours:24, loss_type:'fled', messages:{ warning:'⚠️ Maraton Orfozu\'nun metabolizması yavaşlıyor! Çalışma serisi 3\'ün altına düşmek üzere.', lost:'🌊 Maraton Orfozu derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için bugün bir görev tamamla veya quiz çöz; seri yeniden başlasın.' }},
-  { id:'acceleration-crane', name:'İvme Turnası', old_name:'Hızlı Turna', category:'fish', rarity:'rare', target_metric:'timed_quiz_sessions_per_week', target_threshold:{min:1,unit:'sessions'}, check_window_days:7, grace_period_hours:72, loss_type:'fled', messages:{ warning:'⚠️ İvme Turnası\'nın refleksleri köreliyor! Bu hafta zaman baskılı quiz çözülmedi.', lost:'🌊 İvme Turnası derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için Hızlı Tur modunda en az 1 zaman baskılı quiz çöz.' }},
+  { id:'acceleration-crane', name:'İvme Turnası', old_name:'Hızlı Turna', category:'fish', rarity:'rare', target_metric:'timed_quiz_sessions_per_week', target_threshold:{min:1,unit:'sessions'}, check_window_days:7, grace_period_hours:72, loss_type:'fled', messages:{ warning:'⚠️ İvme Turnası\'nın refleksleri köreliyor! Bu hafta zaman baskılı quiz çözülmedi.', lost:'🌊 İvme Turnası derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için bu hafta en az 1 quiz çöz.' }},
   { id:'vector-lionfish', name:'Vektör Aslanbalığı', old_name:'Pusula Balığı', category:'fish', rarity:'epic', target_metric:'prerequisite_chain_compliance_rate', target_threshold:{min:80,unit:'percent'}, check_window_days:7, grace_period_hours:72, loss_type:'fled', messages:{ warning:'⚠️ Vektör Aslanbalığı\'nın pusulası sapma gösteriyor! Ön koşul zinciri atlanıyor.', lost:'🌊 Vektör Aslanbalığı derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için ön koşulları atlamadan konu kapatma oranını %80\'in üzerine çıkar.' }},
   { id:'conceptual-moray', name:'Kavramsal Müren', old_name:'Bilge Müren', category:'fish', rarity:'epic', target_metric:'cross_discipline_bridges_per_week', target_threshold:{min:1,unit:'bridges'}, check_window_days:7, grace_period_hours:72, loss_type:'fled', messages:{ warning:'⚠️ Kavramsal Müren\'in mağarası karanlıklaşıyor! Bu hafta disiplinler arası köprü kurulmadı.', lost:'🌊 Kavramsal Müren derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için iki farklı ders arasında en az 1 kavram köprüsü kur.' }},
   { id:'dialectic-ray', name:'Diyalektik Vatoz', old_name:'Sokratik Vatoz', category:'fish', rarity:'epic', target_metric:'socratic_hint_solutions_per_week', target_threshold:{min:2,unit:'solutions'}, check_window_days:7, grace_period_hours:72, loss_type:'fled', messages:{ warning:'⚠️ Diyalektik Vatoz\'un sorgulama akımları zayıflıyor! Sokratik ipucu modunda çözüm yapılmadı.', lost:'🌊 Diyalektik Vatoz derinlere kaçtı!', recovery_hint:'Onu geri kazanmak için Sokratik ipucu modunda en az 2 soruyu sorgulayarak çöz.' }},
@@ -6932,7 +7114,7 @@ function showCreatureLossPopup(lost) {
   overlay.innerHTML = '<div class="creature-loss-modal" role="dialog" aria-modal="true" aria-label="Kayıp canlı bildirimi">' +
     '<button type="button" class="creature-loss-close" aria-label="Kapat">✕</button>' +
     '<div class="creature-loss-head">😢 Akvaryumundan bir canlı ayrıldı</div>' +
-    items +
+    '<div class="creature-loss-list">' + items + '</div>' +
     '<button type="button" class="creature-loss-ok">Anladım</button>' +
   '</div>';
   const close = () => overlay.remove();
@@ -7850,7 +8032,7 @@ const COLLECTION_FISH_LORE = {
   'left-rare-2':    { title: 'Anomali Balonu',    trait: 'Hata avcısı · Sapma takipçisi',   text: 'Rotası dümdüz değildir; her yanlış dönüşü not eder. Yanlış Soru Defterine haftada en az 3 hata kaydı ve analizi bu balığın radarını açık tutar.' },
   'left-rare-3':    { title: 'Akustik Papağanbalığı', trait: 'Vokal üretken · Seslendirerek sindirir', text: 'Öğrendiğini yüksek sesle anlatmadan rahat edemez. Haftada en az 2 adet 60+ saniyelik sesli Feynman anlatımı onun renklerini canlı tutar.' },
   'left-rare-4':    { title: 'Maraton Orfozu',    trait: 'Bekleyen dev · Uzun ömürlü stratejist',   text: 'Aylarca aynı kayanın altında bekler, günü gelince avlanır. Çalışma serisinin (streak) 7 günün altına düşmemesi bu canlının hayatta kalma koşuludur.' },
-  'right-rare-1':   { title: 'İvme Turnası',     trait: 'Patlayıcı sprinter · Refleks odaklı',          text: 'Sınavın son dakikalarında parlar: hızlı okur, hızlı eler, hızlı işaretler. Hızlı Tur modunda haftada en az 1 zaman baskılı quiz bu canlıyı aktif tutar.' },
+  'right-rare-1':   { title: 'İvme Turnası',     trait: 'Patlayıcı sprinter · Refleks odaklı',   text: 'Sınavın son dakikalarında parlar: hızlı okur, hızlı eler, hızlı işaretler. Haftada en az 1 quiz çözmek bu canlıyı aktif tutar.' },
   'right-rare-2':   { title: 'Vektör Aslanbalığı',   trait: 'Bölgeci navigatör · Metodik yön duygusu', text: 'Göç yolunu manyetik alandan okur, asla kaybolmaz. Ön koşul zincirine uygun ilerleme (atlamadan konu kapatma %80+) bu canlının pusulasıdır.' },
   'left-epic-1':    { title: 'Kavramsal Müren',     trait: 'Gizli bilge · İçe dönük düşünür', text: 'Kayaların arasındaki gizli geçitleri bilir; konular arası köprüleri görür. Haftada en az 1 disiplinler arası kavram köprüsü bu canlının mağarasını aydınlatır.' },
   'right-epic-2':   { title: 'Diyalektik Vatoz',  trait: 'Soru soran avcı · Provokatif sorgulayıcı',  text: 'Doğrudan cevap vermez; soruyla karşılık verir ve seni düşündürür. Sokratik ipucu modunda haftada en az 2 sorgulamalı çözüm bu canlının akımlarını canlı tutar.' },

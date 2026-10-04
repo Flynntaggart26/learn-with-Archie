@@ -613,7 +613,13 @@ function updateOysterDisplay() {
 // Balık kapasitesi = (Mercan × 3) + 3. Kapasite dolduysa İnci birikse bile
 // Balık Sandığı açılamaz; Fermant anlatımıyla Mercan Sandığı gerekir.
 function getFishCapacity(aq) {
-  return ((aq && aq.corals ? aq.corals.length : 0) * FISH_PER_CORAL) + AQUARIUM_BASE_FISH_CAP;
+  const corals = aq && aq.corals ? aq.corals.length : 0;
+  // Taban kapasite tüm balık türlerini (deploy hediyesi dahil) alacak kadar
+  // geniş olmalı; aksi halde hediye sonrası akvaryum kapasitenin üstünde kalır
+  // ve Balık Sandığı kalıcı olarak "Kapasite Doldu" ile kilitlenir.
+  // Mercanlar kopya/ek balıklar için +3 kapasite sağlamaya devam eder.
+  const base = AQUARIUM_FISH.length + AQUARIUM_BASE_FISH_CAP;
+  return base + (corals * FISH_PER_CORAL);
 }
 
 function getFishCount(aq) {
@@ -6388,6 +6394,8 @@ function addChestRewardToAquarium(reward) {
     aq.corals.push(c);
   }
   saveAquarium(aq);
+  // Ödülü hemen geri kazanılmış işaretle ki kayıp taraması onu silmesin.
+  recoverCreatureForKind(reward.entry, reward.kind);
   renderAquarium();
 }
 
@@ -7027,6 +7035,19 @@ function creatureIdForKind(kind, category) {
   if (!kind || !kind.name) return null;
   const lookup = category === 'fish' ? FISH_ENTRY_TO_CREATURE : CORAL_ENTRY_TO_CREATURE;
   return lookup[kind.name] || null;
+}
+
+// Sandıktan çıkan canlı "geri kazanılmış" sayılır: LOST damgası silinir ve
+// bekleyen kayıp işlemi iptal edilir. Böylece az sonra çalışan envanter
+// taraması (sweepLostCreaturesFromInventory) sandık ödülünü silmez.
+function recoverCreatureForKind(kind, category) {
+  const id = creatureIdForKind(kind, category);
+  if (!id) return;
+  const states = getCreatureStates();
+  states[id] = { state: 'HEALTHY', lastChecked: new Date().toISOString(), graceStartedAt: null };
+  writeStorage(ECOSYSTEM_STORAGE_KEY, states);
+  const qi = pendingCreatureLosses.findIndex((c) => c.id === id);
+  if (qi !== -1) pendingCreatureLosses.splice(qi, 1);
 }
 
 // Eski kayıtlarda LOST duruma düşmüş ama envanterde duran canlıları yakalar

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "npm run build:static",
     "build:react": "tsc --noEmit && vite build --mode production",
     "build:static": "node scripts/vercel-static-build.cjs",
     "preview": "vite preview",

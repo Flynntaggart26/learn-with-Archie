@@ -157,7 +157,7 @@ export default defineConfig(({ command, mode }) => {
     server: {
       port: 5173,
       strictPort: true,
-      open: '/index.react.html',
+      open: true,
     },
     build: {
       outDir: 'dist',

@@ -26,7 +26,7 @@ npm ci
 npm run dev
 ```
 
-Geliştirme sunucusu React uygulamasını [yerel giriş sayfasında](http://localhost:5173/index.react.html) açar. Supabase ayarları boşken uygulamayı yerel demo oturumuyla keşfedebilirsin. Canlı yapay zekâ yanıtları için sunucu yapılandırması gerekir.
+Geliştirme sunucusu [çalışma panelini](http://localhost:5173/) açar. Panelden yol haritasına, Archie ve Lemmy sohbetlerine, sınava ve planlayıcıya ulaşabilirsin. Canlı yapay zekâ yanıtları için sunucu yapılandırması gerekir.
 
 ## Servis yapılandırması
 
@@ -47,7 +47,7 @@ Model sağlayıcı anahtarlarını ve Supabase servis rolü anahtarını yalnız
 | `npm test` | Yapay zekâ akışlarını, akvaryum mantığını ve ders içeriklerini sınar. |
 | `npm run lint` | Kaynak kodu ESLint ile denetler. |
 | `npm run audit:curriculum` | React müfredatıyla eski arayüzün veri kopyasını karşılaştırır. |
-| `npm run build:react` | TypeScript denetimini yapar ve üretim sitesini `dist/` altında oluşturur. |
+| `npm run build` | Paneli, stilleri ve medya dosyalarını üretim için `dist/` altında paketler. |
 | `npm run preview` | Derlenmiş ön yüzü yerelde açar. |
 
 ## Proje yapısı ve dağıtım
@@ -55,6 +55,6 @@ Model sağlayıcı anahtarlarını ve Supabase servis rolü anahtarını yalnız
 - [src/components](src/components) karşılama sayfasını, hesap ekranını ve çalışma arayüzlerini içerir.
 - [src/data](src/data) müfredatı, soru bankasını ve konu içeriklerini barındırır. [src/lib](src/lib) konu ilişkilerini, öğrenme takibini ve yerel veri işlemlerini yürütür.
 - [api](api) yapay zekâ isteklerini işler. Sağlayıcı yönlendirmesi ve bütçe kontrolleri sunucuda uygulanır.
-- [Vercel yapılandırması](vercel.json) React üretim derlemesini kullanır ve API işlevlerini sunar. Kök dizindeki `index.html`, `script.js` ve `styles.css` eski JavaScript arayüzüne aittir. Yeni arayüzün giriş dosyası [index.react.html](index.react.html) olup üretimde `dist/index.html` olarak sunulur.
+- [Vercel yapılandırması](vercel.json) ana adreste [çalışma panelini](index.html) sunar. Panelin davranışı `script.js`, görünümü `styles.css` dosyasındadır. Ayrı React sürümü yerelde `/index.react.html` adresinden açılabilir.
 
 [Lisans](LICENSE)

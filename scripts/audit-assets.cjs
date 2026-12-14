@@ -8,7 +8,6 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const PUB = path.join(ROOT, 'public');
-const REF_FILES = ['script.js', 'index.html', 'styles.css'];
 const EXT_RE = /(?:[A-Za-z0-9_%\-./\\]+)\.(?:png|jpe?g|mp3|mp4|webp|gif|svg)/gi;
 const NONASCII_RE = /[^\x00-\x7F]/;
 
@@ -23,9 +22,26 @@ const PUBLIC_FILES = [];
     else PUBLIC_FILES.push(rel);
   }
 })(PUB, '');
-for (const f of REF_FILES) {
-  const txt = fs.readFileSync(path.join(ROOT, f), 'utf8');
+
+function addFileRefs(filePath) {
+  const txt = fs.readFileSync(filePath, 'utf8');
   for (const m of txt.matchAll(EXT_RE)) refs.add(m[0]);
+}
+const REF_FILES = ['script.js', 'index.html', 'styles.css'];
+for (const f of REF_FILES) {
+  const full = path.join(ROOT, f);
+  if (fs.existsSync(full)) addFileRefs(full);
+}
+// Also scan all src/ files (React components, styles, data)
+const SRC_DIR = path.join(ROOT, 'src');
+if (fs.existsSync(SRC_DIR)) {
+  (function scanSrc(dir) {
+    for (const entry of fs.readdirSync(dir)) {
+      const p = path.join(dir, entry);
+      if (fs.statSync(p).isDirectory()) scanSrc(p);
+      else if (/\.(tsx?|css)$/.test(entry)) addFileRefs(p);
+    }
+  })(SRC_DIR);
 }
 
 function existsAnywhere(ref) {

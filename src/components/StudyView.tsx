@@ -1,13 +1,16 @@
-import { useMemo, useState, type ReactElement } from 'react';
+import { useMemo, useState, type CSSProperties, type ReactElement } from 'react';
 import {
-  curriculumNodes,
   getTopicById,
+  getTopicsByLevel,
+  getParentTopic,
   getTopLevelTopics,
   getSubtopics,
   getSubjectsByLevel,
   getPrerequisites,
+  resolveCanonicalTopicId,
 } from '../data/curriculum';
 import type { ExamLevel, SubjectCategory, TopicNode } from '../types';
+import type { SidebarView } from './Sidebar';
 import {
   accuracyToQuality,
   formatReviewDate,
@@ -19,15 +22,46 @@ import {
   recordReview,
 } from '../lib/studyStore';
 import { CLASS_ICONS } from '../lib/plannerStore';
+import {
+  buildStudentTelemetry,
+  consumeAiEnergy,
+  generateLocalMicroQuiz,
+  getCachedAiResponse,
+  getStaticDebriefHint,
+  normalizeCacheKey,
+  setCachedAiResponse,
+  type MicroQuizItem,
+} from '../lib/aiRouter';
+import { getBankQuestions } from '../data/questionBank';
+import StudyContentPanel from './StudyContentPanel';
+import { addToSemanticCache, findSemanticCacheHit } from '../lib/semanticCache';
+import {
+  fragileLabel,
+  getSolvedWrongCount,
+  getWrongBook,
+  markWrongEntryResolved,
+  recordWrongAnswer,
+  setPendingTeacherQuestion,
+  wrongDueLabel,
+  type WrongBookEntry,
+} from '../lib/wrongBookStore';
+import { awardWeakQuizOysters } from '../lib/feynmanEngine';
+import { Whiteboard } from './Whiteboard';
+import { ArchieMascot } from './ArchieMascot';
+import { getAiAuthorizationHeader } from '../lib/supabase';
 
 interface StudyViewProps {
   onMascotState?: (state: 'idle' | 'focus' | 'success' | 'warning') => void;
+  onNavigate?: (view: SidebarView) => void;
 }
 
 interface QuizQuestion {
   prompt: string;
   options: string[];
   answerIndex: number;
+  explanation?: string;
+  socraticHint?: string;
+  wrongBookEntryId?: string;
 }
 
 // Lightweight per-topic question bank so the quiz can run fully offline.
@@ -412,13 +446,55 @@ const STUDY_SUBJECTS: SubjectCategory[] = [
   'Felsefe',
 ];
 
+const QUESTION_BANK_ALIASES: Record<string, string> = {
+  'ayt-mat-turev': 'ayt-turev',
+  'ayt-mat-integral': 'ayt-integral',
+  'ayt-mat-polinomlar': 'ayt-polinomlar',
+  'tyt-mat-fonksiyonlar': 'tyt-fonksiyonlar',
+  'tyt-biy-canlilar-dunyasi': 'tyt-biy-canlilarin-siniflandirilmasi',
+};
+
+function enrichBankQuestions(items: QuizQuestion[]): QuizQuestion[] {
+  return items.map((q) => ({
+    ...q,
+    socraticHint:
+      q.socraticHint ?? getStaticDebriefHint(q.prompt, q.options[0] ?? '', '', q.explanation),
+  }));
+}
+
 function getQuestionsForTopic(topicId: string): QuizQuestion[] {
-  return QUESTION_BANK[topicId] ?? FALLBACK_QUESTIONS;
+  const canonicalId = resolveCanonicalTopicId(topicId);
+  const directKey = QUESTION_BANK[topicId]
+    ? topicId
+    : QUESTION_BANK[canonicalId]
+      ? canonicalId
+      : QUESTION_BANK_ALIASES[canonicalId];
+  if (directKey && QUESTION_BANK[directKey]) {
+    return enrichBankQuestions(QUESTION_BANK[directKey]);
+  }
+  const parent = getParentTopic(canonicalId);
+  if (parent) {
+    const parentKey = QUESTION_BANK[parent.id]
+      ? parent.id
+      : QUESTION_BANK_ALIASES[parent.id];
+    if (parentKey && QUESTION_BANK[parentKey]) {
+      return enrichBankQuestions(QUESTION_BANK[parentKey]);
+    }
+  }
+  const node = getTopicById(canonicalId);
+  const generated = generateLocalMicroQuiz(canonicalId, node?.name).map((item) => ({
+    prompt: item.question,
+    options: item.options,
+    answerIndex: item.correctIndex,
+    explanation: item.explanation,
+    socraticHint: item.socraticHint,
+  }));
+  return generated.length > 0 ? generated : FALLBACK_QUESTIONS;
 }
 
 function masteryMatrixData(): { tyt: TopicNode[]; ayt: TopicNode[] } {
-  const tyt = curriculumNodes.filter((node) => node.level === 'TYT');
-  const ayt = curriculumNodes.filter((node) => node.level === 'AYT');
+  const tyt = getTopicsByLevel('TYT');
+  const ayt = getTopicsByLevel('AYT');
   return { tyt, ayt };
 }
 
@@ -441,7 +517,6 @@ function buildLearningPath(mainTopic: TopicNode): {
     }
     visited.add(node.id);
 
-    // Visit prerequisites first (depth-first)
     const prereqs = getPrerequisites(node.id);
     for (const prereq of prereqs) {
       traverse(prereq, depth + 1);
@@ -456,8 +531,15 @@ function buildLearningPath(mainTopic: TopicNode): {
   return { nodes: ordered, levels };
 }
 
-export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
-  const [selectedTopicId, setSelectedTopicId] = useState<string>('ayt-turev');
+function computeDaysUntil(isoDate: string): number {
+  const targetMs = new Date(isoDate).getTime();
+  const todayMs = new Date().setHours(0, 0, 0, 0);
+  return Math.ceil((targetMs - todayMs) / (24 * 60 * 60 * 1000));
+}
+
+export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactElement {
+  const [studyPanelMode, setStudyPanelMode] = useState<'none' | 'content' | 'homework'>('none');
+  const [selectedTopicId, setSelectedTopicId] = useState<string>('ayt-mat-turev');
   const [level, setLevel] = useState<ExamLevel>('AYT');
   const [selectedSubject, setSelectedSubject] = useState<SubjectCategory | null>(
     null,
@@ -473,6 +555,15 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [correctCount, setCorrectCount] = useState(0);
+  const [confidence, setConfidence] = useState<'low' | 'medium' | 'high' | null>(null);
+  const [showWhiteboard, setShowWhiteboard] = useState(false);
+  const [debriefHint, setDebriefHint] = useState<string | null>(null);
+  const [isAiDebriefLoaded, setIsAiDebriefLoaded] = useState(false);
+  const [isLoadingHint, setIsLoadingHint] = useState(false);
+  const [isGeneratingQuiz, setIsGeneratingQuiz] = useState(false);
+  const [isWrongBookQuiz, setIsWrongBookQuiz] = useState(false);
+  const [lastWrongEntry, setLastWrongEntry] = useState<WrongBookEntry | null>(null);
+  const [earnedOystersResult, setEarnedOystersResult] = useState<number>(0);
   const [phase, setPhase] = useState<'setup' | 'quiz' | 'result'>('setup');
   const [suggestedQuality, setSuggestedQuality] = useState(0);
   const [reviewResult, setReviewResult] = useState<{
@@ -480,26 +571,26 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
     intervalDays: number;
     quality: number;
   } | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
+  const [, setRefreshKey] = useState(0);
 
-  const matrix = useMemo(masteryMatrixData, []);
-  const reviews = useMemo(() => getAllReviews(), [refreshKey]);
+  const matrix = useMemo(() => masteryMatrixData(), []);
+  const reviews = getAllReviews();
+  const wrongBookEntries = getWrongBook();
+  const solvedWrongTotal = getSolvedWrongCount();
 
   const activeTopic = getTopicById(selectedTopicId);
   const activeLevel = activeTopic?.level ?? level;
 
   const levelTopics = useMemo(
-    () => curriculumNodes.filter((node) => node.level === level),
+    () => getTopicsByLevel(level),
     [level],
   );
 
-  // Subjects available for the current level
   const availableSubjects = useMemo(
     () => getSubjectsByLevel(level),
     [level],
   );
 
-  // Main topics for the selected subject at the current level
   const mainTopics = useMemo(() => {
     if (!selectedSubject) {
       return [];
@@ -507,7 +598,6 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
     return getTopLevelTopics(selectedSubject, level);
   }, [selectedSubject, level]);
 
-  // Subtopics for the selected main topic
   const subtopics = useMemo(() => {
     if (!selectedMainTopic) {
       return [];
@@ -515,7 +605,6 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
     return getSubtopics(selectedMainTopic.id);
   }, [selectedMainTopic]);
 
-  // Build the learning path when a main topic is selected
   const learningPath = useMemo(() => {
     if (!selectedMainTopic) {
       return null;
@@ -523,21 +612,165 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
     return buildLearningPath(selectedMainTopic);
   }, [selectedMainTopic]);
 
-  const startQuiz = (topicId?: string): void => {
-    const id = topicId ?? selectedTopicId;
+  const startQuiz = (topicId?: string, customQuestions?: QuizQuestion[], fromWrongBook = false): void => {
+    const id = resolveCanonicalTopicId(topicId ?? selectedTopicId);
     onMascotState?.('focus');
     setSelectedTopicId(id);
-    setQuestions(getQuestionsForTopic(id));
+    setQuestions(customQuestions ?? getQuestionsForTopic(id));
+    setIsWrongBookQuiz(fromWrongBook);
     setCurrentIndex(0);
     setSelectedOption(null);
+    setConfidence(null);
+    setShowWhiteboard(false);
+    setDebriefHint(null);
+    setIsAiDebriefLoaded(false);
+    setIsLoadingHint(false);
+    setLastWrongEntry(null);
+    setEarnedOystersResult(0);
     setCorrectCount(0);
     setReviewResult(null);
     setPhase('quiz');
   };
 
+  const startAiMicroQuiz = async (topicId?: string): Promise<void> => {
+    const id = resolveCanonicalTopicId(
+      topicId ?? (selectedSubtopic?.id || selectedMainTopic?.id || selectedTopicId)
+    );
+    const node = getTopicById(id);
+    const cacheKey = normalizeCacheKey(['micro_quiz_gen', id, node?.name]);
+    const cachedRaw = await getCachedAiResponse(cacheKey);
+    if (cachedRaw) {
+      try {
+        const parsed = JSON.parse(cachedRaw) as MicroQuizItem[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          startQuiz(
+            id,
+            parsed.map((item) => ({
+              prompt: item.question,
+              options: item.options,
+              answerIndex: item.correctIndex,
+              explanation: item.explanation,
+              socraticHint: item.socraticHint,
+            })),
+            false
+          );
+          return;
+        }
+      } catch {
+        // Proceed to fresh generation
+      }
+    }
+
+    // Static question bank: real YKS-style questions at $0 cost and 0ms
+    // latency. Only falls through to AI/local generation when the bank has
+    // no coverage for this subject.
+    const bankItems = getBankQuestions(node?.subject, node?.name, 5);
+    if (bankItems.length >= 3) {
+      startQuiz(
+        id,
+        bankItems.map((item) => ({
+          prompt: item.question,
+          options: item.options,
+          answerIndex: item.correctIndex,
+          explanation: item.explanation,
+          socraticHint: item.socraticHint,
+        })),
+        false
+      );
+      return;
+    }
+
+    if (!consumeAiEnergy(1)) {
+      const localItems = generateLocalMicroQuiz(id, node?.name).map((item) => ({
+        prompt: item.question,
+        options: item.options,
+        answerIndex: item.correctIndex,
+        explanation: item.explanation,
+        socraticHint: item.socraticHint,
+      }));
+      startQuiz(id, localItems, false);
+      return;
+    }
+
+    setIsGeneratingQuiz(true);
+    try {
+      const telemetry = buildStudentTelemetry(id);
+      const res = await fetch('/api/debug-thinking', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(await getAiAuthorizationHeader()),
+        },
+        body: JSON.stringify({
+          mode: 'micro_quiz_gen',
+          studentContext: {
+            ...telemetry,
+            subtopicTitle: node?.name || telemetry.subtopicTitle,
+          },
+        }),
+      });
+      const data = res.ok
+        ? ((await res.json()) as { questions?: MicroQuizItem[] })
+        : null;
+      const hasAiItems = Array.isArray(data?.questions) && data.questions.length > 0;
+      if (hasAiItems && data?.questions) {
+        setCachedAiResponse(cacheKey, JSON.stringify(data.questions));
+      }
+      const items =
+        hasAiItems && data?.questions
+          ? data.questions
+          : generateLocalMicroQuiz(id, node?.name);
+
+      const converted: QuizQuestion[] = items.map((item) => ({
+        prompt: item.question,
+        options: item.options,
+        answerIndex: item.correctIndex,
+        explanation: item.explanation,
+        socraticHint: item.socraticHint,
+      }));
+      startQuiz(id, converted, false);
+    } catch {
+      const fallback = generateLocalMicroQuiz(id, node?.name).map((item) => ({
+        prompt: item.question,
+        options: item.options,
+        answerIndex: item.correctIndex,
+        explanation: item.explanation,
+        socraticHint: item.socraticHint,
+      }));
+      startQuiz(id, fallback, false);
+    } finally {
+      setIsGeneratingQuiz(false);
+    }
+  };
+
+  const startWrongBookQuiz = (): void => {
+    const entries = getWrongBook().slice(0, 6);
+    if (entries.length === 0) return;
+    const wbQuestions: QuizQuestion[] = entries.map((e) => ({
+      prompt: e.q,
+      options: e.options,
+      answerIndex: e.answer,
+      explanation: e.explain,
+      wrongBookEntryId: e.id,
+    }));
+    startQuiz(entries[0].topicId, wbQuestions, true);
+  };
+
+  const askTeacherAboutWrongEntry = (entry: WrongBookEntry): void => {
+    setPendingTeacherQuestion(entry);
+    if (onNavigate) {
+      onNavigate('ai-teacher');
+    } else if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('archie:navigate', { detail: { view: 'ai-teacher' } })
+      );
+    }
+  };
+
   const chooseTopic = (topicId: string): void => {
-    const node = getTopicById(topicId);
-    setSelectedTopicId(topicId);
+    const canonicalId = resolveCanonicalTopicId(topicId);
+    const node = getTopicById(canonicalId);
+    setSelectedTopicId(canonicalId);
     if (node) {
       setLevel(node.level);
     }
@@ -548,9 +781,112 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
       return;
     }
     setSelectedOption(index);
-    if (index === questions[currentIndex].answerIndex) {
-      setCorrectCount((prev) => prev + 1);
+    const q = questions[currentIndex];
+    const isCorrect = index === q.answerIndex;
+
+    if (q.wrongBookEntryId) {
+      markWrongEntryResolved(q.wrongBookEntryId, isCorrect);
     }
+
+    if (isCorrect) {
+      setCorrectCount((prev) => prev + 1);
+      onMascotState?.('success');
+    } else {
+      onMascotState?.('warning');
+      const userAnswer = q.options[index] || '';
+      const correctAnswer = q.options[q.answerIndex] || '';
+
+      // 1. Instant $0 Socratic hint (Build AI-1): prefer userAnswer-contextual static hint
+      const instantHint = getStaticDebriefHint(
+        q.prompt,
+        userAnswer,
+        correctAnswer,
+        q.explanation || q.socraticHint
+      );
+      setDebriefHint(instantHint);
+      setIsAiDebriefLoaded(false);
+
+      // 2. Record into Wrong-Answer Notebook ("Yanlış Soru Defteri" - Build AI-4)
+      const parent = getParentTopic(selectedTopicId);
+      const topicNode = getTopicById(selectedTopicId);
+      const recorded = recordWrongAnswer({
+        topicId: parent?.id || selectedTopicId,
+        topicTitle: parent?.name || topicNode?.name || 'Genel Konu',
+        subject: topicNode?.subject || parent?.subject || 'Matematik',
+        level: topicNode?.level || parent?.level || level,
+        subtopic: parent && topicNode && parent.id !== topicNode.id ? topicNode.name : undefined,
+        q: q.prompt,
+        options: q.options,
+        answer: q.answerIndex,
+        chosenIndex: index,
+        explain: q.explanation || instantHint,
+      });
+      setLastWrongEntry(recorded);
+      setRefreshKey((v) => v + 1);
+    }
+  };
+
+  const requestDeepDebrief = async (): Promise<void> => {
+    if (selectedOption === null || isLoadingHint) return;
+    const q = questions[currentIndex];
+    const userAnswer = q.options[selectedOption] || '';
+    const correctAnswer = q.options[q.answerIndex] || '';
+    const cacheKey = normalizeCacheKey(['debrief', selectedTopicId, q.prompt, userAnswer]);
+    const cached = await getCachedAiResponse(cacheKey);
+    if (cached) {
+      setDebriefHint(cached);
+      setIsAiDebriefLoaded(true);
+      return;
+    }
+
+    // Fuzzy-match a semantically similar past debrief ($0 cost)
+    const semanticKey = `${q.prompt} ${userAnswer}`;
+    const semanticHint = findSemanticCacheHit(semanticKey);
+    if (semanticHint) {
+      setDebriefHint(semanticHint);
+      setIsAiDebriefLoaded(true);
+      return;
+    }
+
+    if (!consumeAiEnergy(1)) {
+      setDebriefHint((prev) =>
+        `${prev ? prev + '\n\n' : ''}⚡ Günlük AI enerjin doldu! Pomodoro tamamlayarak (+5⚡) veya SM-2 tekrarı yaparak (+3⚡) enerji kazanabilirsin.`
+      );
+      setIsAiDebriefLoaded(true);
+      return;
+    }
+
+    setIsLoadingHint(true);
+    const telemetry = buildStudentTelemetry(selectedTopicId);
+    fetch('/api/debug-thinking', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(await getAiAuthorizationHeader()),
+      },
+      body: JSON.stringify({
+        mode: 'debrief',
+        questionText: q.prompt,
+        userAnswer,
+        correctAnswer,
+        studentContext: telemetry,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { hint?: string } | null) => {
+        if (data?.hint) {
+          setDebriefHint(data.hint);
+          setCachedAiResponse(cacheKey, data.hint);
+          addToSemanticCache(semanticKey, data.hint);
+          setIsAiDebriefLoaded(true);
+        }
+      })
+      .catch(() => {
+        // Keep the existing zero-cost Socratic hint on network error
+      })
+      .finally(() => {
+        setIsLoadingHint(false);
+      });
   };
 
   const nextQuestion = (): void => {
@@ -560,15 +896,22 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
     }
     setCurrentIndex((prev) => prev + 1);
     setSelectedOption(null);
+    setConfidence(null);
+    setDebriefHint(null);
+    setIsAiDebriefLoaded(false);
+    setIsLoadingHint(false);
+    setLastWrongEntry(null);
   };
 
   const finishQuiz = (): void => {
     const total = questions.length;
     const accuracy = Math.round((correctCount / total) * 100);
-    // Persist the attempt for the mastery matrix.
     recordAttempt(selectedTopicId, correctCount >= total / 2, accuracy);
     setSuggestedQuality(accuracyToQuality(accuracy));
-    // Refresh mastery matrix so it reflects the new attempt immediately.
+    if (isWrongBookQuiz && correctCount > 0) {
+      const oysters = awardWeakQuizOysters(correctCount, total);
+      setEarnedOystersResult(oysters);
+    }
     setRefreshKey((v) => v + 1);
     setPhase('result');
   };
@@ -584,7 +927,6 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
     setRefreshKey((v) => v + 1);
   };
 
-  // Handle subject bubble click
   const handleSubjectClick = (subject: SubjectCategory): void => {
     setSelectedSubject(subject);
     setShowTopicSelector(true);
@@ -592,20 +934,17 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
     setSelectedSubtopic(null);
   };
 
-  // Handle main topic selection
   const handleMainTopicClick = (topic: TopicNode): void => {
     setSelectedMainTopic(topic);
     setSelectedSubtopic(null);
   };
 
-  // Handle subtopic selection
   const handleSubtopicClick = (topic: TopicNode): void => {
     setSelectedSubtopic(topic);
     setSelectedTopicId(topic.id);
     setLevel(topic.level);
   };
 
-  // Start quiz on the selected subtopic (or main topic if no subtopic)
   const startQuizFromTree = (): void => {
     const topicToQuiz = selectedSubtopic ?? selectedMainTopic;
     if (!topicToQuiz) {
@@ -616,9 +955,8 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
 
   const renderSetup = (): ReactElement => (
     <div className="study-panel">
-      <div className="study-panel-title">📚 Konu Seç ve Quiz'e Başla</div>
+      <div className="study-panel-title">📚 Konu Seç ve Quiz&apos;e Başla</div>
 
-      {/* Subject bubbles - shown when a subject is selected */}
       {selectedSubject && (
         <div className="study-subject-bubble-bar">
           <span className="study-subject-bubble-label">Seçilen Ders:</span>
@@ -635,7 +973,6 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
         </div>
       )}
 
-      {/* Main topic selection - bubble style */}
       {selectedSubject && showTopicSelector && (
         <div className="study-topic-tree">
           <div className="study-topic-tree-title">
@@ -651,9 +988,11 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
                   key={topic.id}
                   type="button"
                   className={`study-main-topic-bubble ${isSelected ? 'selected' : ''}`}
-                  style={{
-                    '--topic-color': color,
-                  } as React.CSSProperties}
+                  style={
+                    {
+                      '--topic-color': color,
+                    } as CSSProperties
+                  }
                   onClick={() => handleMainTopicClick(topic)}
                 >
                   <span className="study-main-topic-bubble-name">{topic.name}</span>
@@ -673,7 +1012,6 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
             })}
           </div>
 
-          {/* Subtopic selection - bubble style */}
           {selectedMainTopic && (
             <div className="study-subtopic-section">
               <div className="study-subtopic-title">
@@ -690,9 +1028,11 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
                         key={sub.id}
                         type="button"
                         className={`study-subtopic-bubble ${isSelected ? 'selected' : ''}`}
-                        style={{
-                          '--subtopic-color': color,
-                        } as React.CSSProperties}
+                        style={
+                          {
+                            '--subtopic-color': color,
+                          } as CSSProperties
+                        }
                         onClick={() => handleSubtopicClick(sub)}
                       >
                         <span className="study-subtopic-bubble-name">{sub.name}</span>
@@ -714,22 +1054,74 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
             </div>
           )}
 
-          {/* Start quiz button */}
           {(selectedSubtopic || selectedMainTopic) && (
-            <button
-              type="button"
-              className="study-start-btn"
-              onClick={startQuizFromTree}
-            >
-              🎯 {selectedSubtopic
-                ? `${selectedSubtopic.name} - Quiz'i Başlat`
-                : `${selectedMainTopic?.name} - Quiz'i Başlat`}
-            </button>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '12px' }}>
+              <button
+                type="button"
+                className="study-start-btn"
+                onClick={startQuizFromTree}
+              >
+                🎯{' '}
+                {selectedSubtopic
+                  ? `${selectedSubtopic.name} - Quiz'i Başlat`
+                  : `${selectedMainTopic?.name} - Quiz'i Başlat`}
+              </button>
+              <button
+                type="button"
+                className="study-start-btn"
+                disabled={isGeneratingQuiz}
+                onClick={() => void startAiMicroQuiz()}
+                style={{
+                  background: 'linear-gradient(135deg, #0ea5e9, #6366f1)',
+                }}
+              >
+                {isGeneratingQuiz
+                  ? '⏳ Mikro-Quiz Hazırlanıyor...'
+                  : '✨ AI ile Alt Başlığa Özel 3 Soru Üret'}
+              </button>
+              <button
+                type="button"
+                className="study-start-btn"
+                onClick={() =>
+                  setStudyPanelMode((m) => (m === 'content' ? 'none' : 'content'))
+                }
+                style={{
+                  background:
+                    studyPanelMode === 'content'
+                      ? 'linear-gradient(135deg, #0ea5e9, #6366f1)'
+                      : undefined,
+                }}
+              >
+                📖 Konu Anlatımı
+              </button>
+              <button
+                type="button"
+                className="study-start-btn"
+                onClick={() =>
+                  setStudyPanelMode((m) => (m === 'homework' ? 'none' : 'homework'))
+                }
+                style={{
+                  background:
+                    studyPanelMode === 'homework'
+                      ? 'linear-gradient(135deg, #0ea5e9, #6366f1)'
+                      : undefined,
+                }}
+              >
+                📝 Ödev Alıştırması
+              </button>
+            </div>
+          )}
+
+          {(selectedSubtopic || selectedMainTopic) && studyPanelMode !== 'none' && (
+            <StudyContentPanel
+              mode={studyPanelMode}
+              topic={selectedSubtopic ?? selectedMainTopic ?? undefined}
+              onStartQuiz={(tid) => startQuiz(tid)}
+            />
           )}
         </div>
       )}
 
-      {/* Duolingo-style learning path roadmap */}
       {selectedMainTopic && learningPath && (
         <div className="study-roadmap">
           <div className="study-roadmap-title">
@@ -744,7 +1136,6 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
         </div>
       )}
 
-      {/* Fallback: show all topics if no subject is selected */}
       {!selectedSubject && (
         <>
           <div className="study-topic-grid">
@@ -771,24 +1162,35 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
               );
             })}
           </div>
-          <button
-            type="button"
-            className="study-start-btn"
-            onClick={() => startQuiz()}
-          >
-            🎯 Quiz'i Başlat
-          </button>
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="study-start-btn"
+              onClick={() => startQuiz()}
+            >
+              🎯 Quiz&apos;i Başlat
+            </button>
+            <button
+              type="button"
+              className="study-start-btn"
+              disabled={isGeneratingQuiz}
+              onClick={() => void startAiMicroQuiz(selectedTopicId)}
+              style={{
+                background: 'linear-gradient(135deg, #0ea5e9, #6366f1)',
+              }}
+            >
+              {isGeneratingQuiz ? '⏳ Hazırlanıyor...' : '✨ Özel Mikro-Quiz Üret'}
+            </button>
+          </div>
         </>
       )}
     </div>
   );
 
-  // Render the Duolingo-style roadmap with nodes and connecting lines
   function renderRoadmap(path: { nodes: TopicNode[]; levels: number[] }): ReactElement {
     const { nodes, levels } = path;
     const maxLevel = Math.max(...levels, 0);
 
-    // Group nodes by level for vertical column layout
     const levelGroups: TopicNode[][] = [];
     for (let i = 0; i <= maxLevel; i++) {
       levelGroups.push([]);
@@ -798,17 +1200,14 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
       levelGroups[lvl].push(node);
     });
 
-    // Build a map of node id -> {x, y} positions for SVG line drawing
     const nodePositions = new Map<string, { x: number; y: number }>();
 
-    // Calculate completion stats
-    const completedCount = nodes.filter(n => getMasteryDisplayPercent(n.id) >= 70).length;
+    const completedCount = nodes.filter((n) => getMasteryDisplayPercent(n.id) >= 70).length;
     const totalCount = nodes.length;
     const completionPercent = Math.round((completedCount / totalCount) * 100);
 
     return (
       <div className="study-roadmap-container">
-        {/* Progress Header */}
         <div className="study-roadmap-progress-header">
           <div className="study-roadmap-progress-bar">
             <div
@@ -817,14 +1216,14 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
             />
           </div>
           <div className="study-roadmap-progress-stats">
-            <span className="study-roadmap-completed">{completedCount}/{totalCount} konu tamamlandı</span>
+            <span className="study-roadmap-completed">
+              {completedCount}/{totalCount} konu tamamlandı
+            </span>
             <span className="study-roadmap-percent">{completionPercent}%</span>
           </div>
         </div>
 
-        {/* Node columns with SVG overlay */}
         <div className="study-roadmap-wrapper">
-          {/* SVG for connecting lines */}
           <svg
             className="study-roadmap-svg"
             width="100%"
@@ -844,7 +1243,6 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
               return null;
             })}
 
-            {/* Draw edges from prerequisites to dependents */}
             {nodes.map((node) => {
               const prereqs = getPrerequisites(node.id);
               return prereqs.map((prereq) => {
@@ -869,18 +1267,25 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
             })}
           </svg>
 
-          {/* Node columns */}
           <div className="study-roadmap-columns">
             {levelGroups.map((group, lvl) => (
               <div
                 key={lvl}
                 className="study-roadmap-column"
-                style={{
-                  '--column-index': lvl,
-                } as React.CSSProperties}
+                style={
+                  {
+                    '--column-index': lvl,
+                  } as CSSProperties
+                }
               >
                 <div className="study-roadmap-column-label">
-                  {lvl === 0 ? 'Başlangıç' : lvl === 1 ? 'Temel' : lvl === 2 ? 'İleri' : `Seviye ${lvl + 1}`}
+                  {lvl === 0
+                    ? 'Başlangıç'
+                    : lvl === 1
+                      ? 'Temel'
+                      : lvl === 2
+                        ? 'İleri'
+                        : `Seviye ${lvl + 1}`}
                 </div>
                 {group.map((node) => {
                   const percent = getMasteryDisplayPercent(node.id);
@@ -889,17 +1294,21 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
                   const isMastered = percent >= 70;
                   const isSelected = selectedTopicId === node.id;
                   const prereqs = getPrerequisites(node.id);
-                  const prereqsMet = prereqs.every(p => getMasteryDisplayPercent(p.id) >= 70);
+                  const prereqsMet = prereqs.every((p) => getMasteryDisplayPercent(p.id) >= 70);
                   const isLocked = !isSolved && prereqs.length > 0 && !prereqsMet;
                   return (
                     <button
                       key={node.id}
                       type="button"
-                      className={`study-roadmap-node ${isSelected ? 'selected' : ''} ${isMastered ? 'mastered' : ''} ${isLocked ? 'locked' : ''}`}
-                      style={{
-                        '--node-color': color,
-                        '--node-text-color': isSolved ? 'var(--canvas)' : 'var(--text)',
-                      } as React.CSSProperties}
+                      className={`study-roadmap-node ${isSelected ? 'selected' : ''} ${
+                        isMastered ? 'mastered' : ''
+                      } ${isLocked ? 'locked' : ''}`}
+                      style={
+                        {
+                          '--node-color': color,
+                          '--node-text-color': isSolved ? 'var(--canvas)' : 'var(--text)',
+                        } as CSSProperties
+                      }
                       onClick={() => {
                         if (!isLocked) {
                           setSelectedTopicId(node.id);
@@ -908,7 +1317,11 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
                         }
                       }}
                       disabled={isLocked}
-                      title={isLocked ? `Ön koşul tamamlanmalı: ${prereqs.map(p => p.name).join(', ')}` : ''}
+                      title={
+                        isLocked
+                          ? `Ön koşul tamamlanmalı: ${prereqs.map((p) => p.name).join(', ')}`
+                          : ''
+                      }
                     >
                       <div className="study-roadmap-node-icon">
                         {isMastered ? '✓' : isSolved ? `${percent}%` : isLocked ? '🔒' : '○'}
@@ -928,22 +1341,75 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
 
   const renderQuiz = (): ReactElement => {
     const question = questions[currentIndex];
+    const isWrong = selectedOption !== null && selectedOption !== question.answerIndex;
+
     return (
       <div className="study-panel">
-        <div className="study-progress">
-          <span className="study-progress-text">
-            Soru {currentIndex + 1} / {questions.length}
-          </span>
-          <div className="study-progress-bar">
-            <div
-              className="study-progress-fill"
-              style={{
-                width: `${((currentIndex + 1) / questions.length) * 100}%`,
-              }}
-            />
+        <div className="study-progress-row">
+          <div className="study-progress">
+            <span className="study-progress-text">
+              Soru {currentIndex + 1} / {questions.length}
+              {isWrongBookQuiz ? ' • 📕 Yanlış Defteri Tekrarı' : ''}
+            </span>
+            <div className="study-progress-bar">
+              <div
+                className="study-progress-fill"
+                style={{
+                  width: `${((currentIndex + 1) / questions.length) * 100}%`,
+                }}
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className={`study-whiteboard-toggle-btn ${showWhiteboard ? 'active' : ''}`}
+            onClick={() => setShowWhiteboard(!showWhiteboard)}
+          >
+            ✏️ {showWhiteboard ? 'Tahtayı Kapat' : 'Karalama Tahtası'}
+          </button>
+        </div>
+
+        {showWhiteboard && (
+          <div className="study-whiteboard-drawer">
+            <div className="whiteboard-drawer-header">
+              <span>📝 Karalama ve Çözüm Alanı</span>
+              <button
+                type="button"
+                className="whiteboard-close-btn"
+                onClick={() => setShowWhiteboard(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <div style={{ height: '320px', position: 'relative' }}>
+              <Whiteboard compact />
+            </div>
+          </div>
+        )}
+
+        <div className="study-question">{question.prompt}</div>
+
+        <div className="study-confidence-box">
+          <span className="confidence-title">🧠 Cevaplamadan önce kendine güvenin:</span>
+          <div className="confidence-buttons">
+            {(['low', 'medium', 'high'] as const).map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                className={`confidence-btn ${confidence === lvl ? 'selected' : ''}`}
+                onClick={() => setConfidence(lvl)}
+              >
+                {lvl === 'low'
+                  ? '🌱 Düşük Güven'
+                  : lvl === 'medium'
+                    ? '⚡ Orta Güven'
+                    : '🔥 Yüksek Güven'}
+              </button>
+            ))}
           </div>
         </div>
-        <div className="study-question">{question.prompt}</div>
+
         <div className="study-options">
           {question.options.map((option, index) => {
             let className = 'study-option';
@@ -969,11 +1435,86 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
             );
           })}
         </div>
+
+        {/* Socratic Debrief Guidance (Zero-Cost First + On-Demand Deep AI + Wrong-Book Handoff) */}
+        {isWrong && (
+          <div className="study-debrief-card">
+            <div className="study-debrief-header">
+              <ArchieMascot state="focus" size={36} />
+              <strong>Archie Sokratik Hata Ayıklama</strong>
+              <span
+                style={{
+                  marginLeft: 'auto',
+                  fontSize: '11px',
+                  color: '#38bdf8',
+                  background: 'rgba(56, 189, 248, 0.12)',
+                  padding: '2px 8px',
+                  borderRadius: '999px',
+                }}
+              >
+                {isAiDebriefLoaded ? '✨ Derin Sokratik Analiz' : '⚡ Anlık Sokratik İpucu'}
+              </span>
+            </div>
+            {isLoadingHint ? (
+              <p className="study-debrief-loading">Archie kavramsal ipucunu derinleştiriyor...</p>
+            ) : (
+              <p className="study-debrief-hint">{debriefHint}</p>
+            )}
+            <div
+              style={{
+                display: 'flex',
+                gap: '8px',
+                flexWrap: 'wrap',
+                marginTop: '10px',
+              }}
+            >
+              {!isAiDebriefLoaded && (
+                <button
+                  type="button"
+                  onClick={requestDeepDebrief}
+                  disabled={isLoadingHint}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid rgba(56, 189, 248, 0.4)',
+                    background: 'rgba(15, 23, 42, 0.7)',
+                    color: '#38bdf8',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  🧠 Derin Sokratik Analiz İste (AI)
+                </button>
+              )}
+              {lastWrongEntry && (
+                <button
+                  type="button"
+                  onClick={() => askTeacherAboutWrongEntry(lastWrongEntry)}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid rgba(74, 222, 128, 0.4)',
+                    background: 'rgba(20, 83, 45, 0.35)',
+                    color: '#4ade80',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  🧑‍🏫 AI Öğretmen&apos;de Adım Adım Çöz
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {activeTopic && (
           <div className="study-topic-context">
             {activeTopic.subject} • {activeTopic.name}
           </div>
         )}
+
         {selectedOption !== null && (
           <button
             type="button"
@@ -1010,6 +1551,15 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
           ({accuracy}%).
         </p>
 
+        {earnedOystersResult > 0 && (
+          <div
+            className="study-review-badge"
+            style={{ marginBottom: '12px', background: 'rgba(16, 185, 129, 0.2)', color: '#34d399' }}
+          >
+            🪸 Yanlış Soru Defteri tekrarından +{earnedOystersResult} İstiridye kazandın!
+          </div>
+        )}
+
         {reviewResult ? (
           <div className="study-review-summary">
             <div className="study-review-badge">📅 SM-2 Tekrar Planı</div>
@@ -1019,7 +1569,7 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
             </p>
             <p className="study-review-meta">
               Kalite: {reviewResult.quality}/5 • Aralık:{' '}
-              {reviewResult.intervalDays} gün
+              {reviewResult.intervalDays} gün • ⚡ +3 AI Enerjisi Yüklendi!
             </p>
           </div>
         ) : (
@@ -1070,6 +1620,90 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
     );
   };
 
+  const renderWrongBook = (): ReactElement => (
+    <div className="study-panel" style={{ marginBottom: '16px' }}>
+      <div
+        className="study-panel-title"
+        style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+      >
+        <span>📕 Yanlış Soru Defteri ({wrongBookEntries.length})</span>
+        {solvedWrongTotal > 0 && (
+          <span style={{ fontSize: '12px', color: '#4ade80' }}>
+            ✅ {solvedWrongTotal} Mezun Soru
+          </span>
+        )}
+      </div>
+      {wrongBookEntries.length === 0 ? (
+        <p className="study-empty">
+          Henüz yanlış defterinde kayıt yok. Quizlerde yanlış yaptığın sorular 3-7-15 gün aralıklı
+          tekrar ve Sokratik koçluk için buraya eklenir.
+        </p>
+      ) : (
+        <>
+          <div style={{ display: 'flex', gap: '8px', marginBottom: '10px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="study-start-btn"
+              onClick={startWrongBookQuiz}
+              style={{ padding: '7px 12px', fontSize: '12px' }}
+            >
+              🔄 Yanlışları Tekrar Çöz ({Math.min(6, wrongBookEntries.length)})
+            </button>
+          </div>
+          <div className="study-scheduler-list">
+            {wrongBookEntries.slice(0, 5).map((entry) => (
+              <div
+                key={entry.id}
+                className="study-scheduler-item"
+                style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                  <span className="study-scheduler-name" style={{ fontSize: '12px' }}>
+                    {entry.subject} • {entry.topicTitle}
+                  </span>
+                  <span style={{ fontSize: '11px', color: '#f59e0b' }}>
+                    {fragileLabel(entry)}
+                  </span>
+                </div>
+                <div style={{ fontSize: '12px', color: '#cbd5e1' }}>
+                  {entry.q.length > 90 ? `${entry.q.slice(0, 90)}...` : entry.q}
+                </div>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginTop: '2px',
+                  }}
+                >
+                  <span style={{ fontSize: '11px', color: '#94a3b8' }}>
+                    {wrongDueLabel(entry)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => askTeacherAboutWrongEntry(entry)}
+                    style={{
+                      padding: '4px 9px',
+                      borderRadius: '6px',
+                      border: '1px solid rgba(0, 216, 246, 0.4)',
+                      background: 'rgba(0, 216, 246, 0.12)',
+                      color: '#00D8F6',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    🧑‍🏫 Öğretmene Sor
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+
   const renderScheduler = (): ReactElement => (
     <div className="study-panel">
       <div className="study-panel-title">📅 Yaklaşan Tekrarlar (SM-2)</div>
@@ -1088,10 +1722,7 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
             )
             .map((card) => {
               const node = getTopicById(card.topicId);
-              const days = Math.ceil(
-                (new Date(card.dueDate).getTime() - Date.now()) /
-                  (24 * 60 * 60 * 1000),
-              );
+              const days = computeDaysUntil(card.dueDate);
               const dueLabel =
                 days <= 0
                   ? 'Bugün!'
@@ -1182,7 +1813,6 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
     </div>
   );
 
-  // Render subject bubbles for the right sidebar
   const renderSubjectBubbles = (): ReactElement => (
     <div className="study-subject-sidebar">
       <div className="study-subject-sidebar-title">📖 Dersler</div>
@@ -1211,7 +1841,6 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
 
   return (
     <div className="study-view">
-      {/* TYT/AYT selection at the top */}
       <div className="study-level-bar">
         <div className="study-level-tabs">
           {(['TYT', 'AYT'] as ExamLevel[]).map((lv) => (
@@ -1238,7 +1867,6 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
       </div>
 
       <div className="study-view-grid">
-        {/* Main content (left) */}
         <div className="study-view-main">
           <div className="study-view-header">
             <h2>Çalışma & Tekrar</h2>
@@ -1253,13 +1881,12 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
           {phase === 'result' && renderResult()}
         </div>
 
-        {/* Subject bubbles (middle, right side of dashboard) */}
         <div className="study-view-subjects">
           {renderSubjectBubbles()}
         </div>
 
-        {/* Roadmap (right) */}
         <div className="study-view-side">
+          {renderWrongBook()}
           {renderScheduler()}
           {renderMatrix()}
         </div>
@@ -1267,3 +1894,4 @@ export function StudyView({ onMascotState }: StudyViewProps): ReactElement {
     </div>
   );
 }
+

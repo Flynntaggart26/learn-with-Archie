@@ -9,14 +9,16 @@ import {
   type PomodoroHistory,
 } from './plannerStore';
 import { getTopicById, getPrerequisites } from '../data/curriculum';
+import { getFeynmanLogs, getSocraticLogs } from './feynmanEngine';
 import type { SubjectCategory, Sm2Card } from '../types';
 
 /**
  * creatureMetrics.ts
  * Computes a real, satisfiable requirement for every ecosystem creature from
  * the actual app stores (planner tasks, pomodoro history, quiz attempts,
- * SM-2 reviews, mastery). Health is a 0-100 progress value: when the user
- * satisfies the requirement, health reaches 100 and the creature turns HEALTHY.
+ * SM-2 reviews, mastery, Feynman explanations, and Socratic dialogues). Health
+ * is a 0-100 progress value: when the user satisfies the requirement, health
+ * reaches 100 and the creature turns HEALTHY.
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -54,6 +56,10 @@ interface EcoContext {
   avgQuality5: number;
   weekReviewCount: number;
   monthReviewCount: number;
+  weekFeynmanCount: number;
+  monthFeynmanCount: number;
+  weekFeynmanHighScoreCount: number;
+  weekSocraticCount: number;
   streak: number;
   todayKey: string;
   todayPlanned: number;
@@ -97,6 +103,16 @@ function buildContext(): EcoContext {
   const avgQuality5 = Math.max(0, Math.min(5, ((avgEf - 1.3) / 1.2) * 5));
   const weekReviewCount = reviews.filter((r) => r.lastReviewedAt && isWithinDays(r.lastReviewedAt, 7, now)).length;
   const monthReviewCount = reviews.filter((r) => r.lastReviewedAt && isWithinDays(r.lastReviewedAt, 30, now)).length;
+
+  const feynmanLogs = getFeynmanLogs();
+  const weekFeynmanCount = feynmanLogs.filter((f) => isWithinDays(f.date, 7, now)).length;
+  const monthFeynmanCount = feynmanLogs.filter((f) => isWithinDays(f.date, 30, now)).length;
+  const weekFeynmanHighScoreCount = feynmanLogs.filter(
+    (f) => isWithinDays(f.date, 7, now) && f.score >= 60
+  ).length;
+
+  const socraticLogs = getSocraticLogs();
+  const weekSocraticCount = socraticLogs.filter((s) => isWithinDays(s.timestamp, 7, now)).length;
 
   const tasks = getTasks();
   const todayTasks = tasks[todayKey] ?? [];
@@ -180,6 +196,10 @@ function buildContext(): EcoContext {
     avgQuality5,
     weekReviewCount,
     monthReviewCount,
+    weekFeynmanCount,
+    monthFeynmanCount,
+    weekFeynmanHighScoreCount,
+    weekSocraticCount,
     streak: getStreak(),
     todayKey,
     todayPlanned,
@@ -228,13 +248,25 @@ function computeRawMetric(creature: CreatureStateMachine, ctx: EcoContext): RawM
     case 'activation-angel':
       return { current: ctx.weekUniqueTopics, target: 1, requirement: 'Bu hafta başlanan yeni konu', mode: 'min', unitSuffix: ' konu' };
     case 'sync-rabbit':
-      return { current: ctx.weekAttempts.length, target: 2, requirement: 'Bu hafta quiz/AI etkileşimi', mode: 'min', unitSuffix: ' etkileşim' };
+      return {
+        current: ctx.weekAttempts.length + ctx.weekSocraticCount + ctx.weekFeynmanCount,
+        target: 2,
+        requirement: 'Bu hafta quiz/AI etkileşimi',
+        mode: 'min',
+        unitSuffix: ' etkileşim',
+      };
     case 'hypoxic-diver':
       return { current: ctx.deepSessionsWeek, target: 1, requirement: 'Bu hafta 45+ dk derin çalışma', mode: 'min', unitSuffix: ' oturum' };
     case 'anomaly-bubble':
       return { current: ctx.incorrectWeek, target: 3, requirement: 'Bu hafta hata kaydı (yanlış cevap)', mode: 'min', unitSuffix: ' hata' };
     case 'acoustic-parrotfish':
-      return { current: ctx.weekReviewCount, target: 2, requirement: 'Bu hafta tekrar/anlatım kaydı', mode: 'min', unitSuffix: ' kayıt' };
+      return {
+        current: ctx.weekReviewCount + ctx.weekFeynmanCount,
+        target: 2,
+        requirement: 'Bu hafta tekrar/anlatım kaydı',
+        mode: 'min',
+        unitSuffix: ' kayıt',
+      };
     case 'marathon-grouper':
       return { current: ctx.streak, target: 7, requirement: 'Çalışma serisi', mode: 'min', unitSuffix: ' gün' };
     case 'acceleration-crane':
@@ -246,7 +278,16 @@ function computeRawMetric(creature: CreatureStateMachine, ctx: EcoContext): RawM
       return { current: (n * (n - 1)) / 2, target: 1, requirement: 'Bu hafta dersler arası köprü', mode: 'min', unitSuffix: ' köprü' };
     }
     case 'dialectic-ray':
-      return { current: ctx.weekAttempts.filter((a) => a.accuracy >= 60).length, target: 2, requirement: 'Bu hafta başarıyla çözülen quiz', mode: 'min', unitSuffix: ' quiz' };
+      return {
+        current:
+          ctx.weekAttempts.filter((a) => a.accuracy >= 60).length +
+          ctx.weekFeynmanHighScoreCount +
+          ctx.weekSocraticCount,
+        target: 2,
+        requirement: 'Bu hafta başarılı quiz/Sokratik diyalog',
+        mode: 'min',
+        unitSuffix: ' oturum',
+      };
     case 'epistemic-koi':
       return { current: ctx.mastery80Topics, target: 1, requirement: 'P(L) ≥ %80 ustalık konusu', mode: 'min', unitSuffix: ' konu' };
     case 'metacognitive-jelly':
@@ -266,7 +307,14 @@ function computeRawMetric(creature: CreatureStateMachine, ctx: EcoContext): RawM
     case 'synaptic-reef':
       return { current: ctx.overdueCount, target: 0, requirement: 'Gecikmiş SM-2 tekrarı', mode: 'max', deductionPer: 20, needsReviewHistory: true, qualityFloor: 3, unitSuffix: ' gecikme' };
     case 'expressive-polyp':
-      return { current: ctx.monthReviewCount, target: 8, requirement: 'Bu ay tekrar/anlatım kaydı', mode: 'min', unitSuffix: ' kayıt', qualityFloor: 3 };
+      return {
+        current: ctx.monthReviewCount + ctx.monthFeynmanCount,
+        target: 8,
+        requirement: 'Bu ay tekrar/anlatım kaydı',
+        mode: 'min',
+        unitSuffix: ' kayıt',
+        qualityFloor: 3,
+      };
     case 'cognitive-reef': {
       const n = ctx.allSubjects.size;
       return { current: (n * (n - 1)) / 2, target: 3, requirement: 'Kavram köprüsü (ders çifti)', mode: 'min', unitSuffix: ' köprü' };

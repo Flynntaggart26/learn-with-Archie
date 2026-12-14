@@ -1,4 +1,10 @@
-import { curriculumMap, getPrerequisites } from '../data/curriculum';
+import {
+  curriculumMap,
+  getParentTopic,
+  getPrerequisites,
+  getTopicById,
+  resolveCanonicalTopicId,
+} from '../data/curriculum';
 import type { TopicNode, UserHistory } from '../types';
 
 export interface WeaknessResult {
@@ -12,8 +18,11 @@ export interface WeaknessResult {
 const ACCURACY_THRESHOLD = 0.5;
 
 function getTopicAccuracy(topicId: string, history: UserHistory): number {
+  const canonicalId = resolveCanonicalTopicId(topicId);
   const topicAttempts = history.attempts.filter(
-    (attempt) => attempt.topicId === topicId,
+    (attempt) =>
+      resolveCanonicalTopicId(attempt.topicId) === canonicalId ||
+      attempt.topicId === topicId,
   );
 
   if (topicAttempts.length === 0) {
@@ -37,34 +46,37 @@ function dfsFindWeakness(
   visited: Set<string>,
   path: string[],
 ): WeaknessResult | null {
-  if (visited.has(nodeId)) {
+  const parentOrSelf = getParentTopic(nodeId) ?? getTopicById(nodeId);
+  const canonicalId = parentOrSelf?.id ?? resolveCanonicalTopicId(nodeId);
+  if (visited.has(canonicalId)) {
     return null;
   }
-  visited.add(nodeId);
+  visited.add(canonicalId);
 
-  const node = curriculumMap.get(nodeId);
+  const node = curriculumMap.get(canonicalId) ?? getTopicById(canonicalId);
   if (!node) {
     return null;
   }
 
-  const currentPath = [...path, nodeId];
-  const accuracy = getTopicAccuracy(nodeId, history);
+  const currentPath = [...path, canonicalId];
 
-  if (accuracy < ACCURACY_THRESHOLD) {
-    return {
-      rootNodeId: nodeId,
-      rootNodeName: node.name,
-      path: currentPath,
-      accuracy,
-      isRoot: node.prerequisites.length === 0,
-    };
-  }
-
+  // Traverse prerequisites first (post-order DFS) to find the deepest root prerequisite weakness
   for (const prereqId of node.prerequisites) {
     const result = dfsFindWeakness(prereqId, history, visited, currentPath);
     if (result) {
       return result;
     }
+  }
+
+  const accuracy = getTopicAccuracy(canonicalId, history);
+  if (accuracy < ACCURACY_THRESHOLD) {
+    return {
+      rootNodeId: canonicalId,
+      rootNodeName: node.name,
+      path: currentPath,
+      accuracy,
+      isRoot: node.prerequisites.length === 0,
+    };
   }
 
   return null;
@@ -91,7 +103,7 @@ export function findWeakTopics(history: UserHistory): TopicNode[] {
   }
 
   return Array.from(weakTopicIds)
-    .map((id) => curriculumMap.get(id))
+    .map((id) => getTopicById(id))
     .filter((node): node is TopicNode => node !== undefined);
 }
 

@@ -72,7 +72,7 @@ export function PlannerView({ onMascotState }: PlannerViewProps): ReactElement {
     const today = new Date();
     return today.getDay() === 0 ? 6 : today.getDay() - 1;
   });
-  const [tasks, setTasks] = useState<PlannerTask[]>([]);
+  const [, setTasksVersion] = useState(0);
   const [editingTask, setEditingTask] = useState<PlannerTask | null>(null);
   const [pomodoro, setPomodoro] = useState<PomodoroState>(() => getPomodoroState());
   const [stats, setStats] = useState<PlannerStats>(() => getPlannerStats());
@@ -94,21 +94,14 @@ export function PlannerView({ onMascotState }: PlannerViewProps): ReactElement {
   const [editCategory, setEditCategory] = useState<TaskCategory>('');
   const [editDuration, setEditDuration] = useState('');
 
-  const weekDays = useMemo(getWeekDays, []);
+  const weekDays = useMemo(() => getWeekDays(), []);
   const selectedDayInfo = useMemo<DayInfo | undefined>(
     () => weekDays.find((d) => d.index === selectedDay),
     [weekDays, selectedDay],
   );
 
   const dayKey = selectedDayInfo?.dayKey ?? '';
-
-  // Load tasks for the selected day
-  useEffect(() => {
-    if (!dayKey) {
-      return;
-    }
-    setTasks(getTasksForDay(dayKey));
-  }, [dayKey]);
+  const tasks = dayKey ? getTasksForDay(dayKey) : [];
 
   // Pomodoro timer effect
   useEffect(() => {
@@ -150,7 +143,7 @@ export function PlannerView({ onMascotState }: PlannerViewProps): ReactElement {
     if (!dayKey) {
       return;
     }
-    setTasks(getTasksForDay(dayKey));
+    setTasksVersion((v) => v + 1);
     setStats(getPlannerStats());
     updateStreak();
   };
@@ -290,18 +283,14 @@ export function PlannerView({ onMascotState }: PlannerViewProps): ReactElement {
     onMascotState?.('idle');
   };
 
-  const sortedTasks = useMemo(
-    () =>
-      tasks
-        .slice()
-        .sort((a, b) => {
-          if (a.done !== b.done) {
-            return a.done ? 1 : -1;
-          }
-          return a.time.localeCompare(b.time);
-        }),
-    [tasks],
-  );
+  const sortedTasks = tasks
+    .slice()
+    .sort((a, b) => {
+      if (a.done !== b.done) {
+        return a.done ? 1 : -1;
+      }
+      return a.time.localeCompare(b.time);
+    });
 
   const renderQuote = (): ReactElement => (
     <div className="planner-quote">

@@ -4,5 +4,15 @@ node_modules/
 dist/
 .git/
 .vscode/
+.playwright-mcp/
+.freebuff/
+.kilo/
 *.log
 npm-debug.log*
+profile-*.png
+whiteboard-eraser-test.png
+*.backup
+index.old.html
+add-subtopics.*
+replace_*.py
+new_*.txt

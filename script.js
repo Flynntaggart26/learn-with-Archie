@@ -2811,6 +2811,26 @@ function renderDebrief(items) {
   box.style.display = '';
 }
 
+function getAiAuthorizationHeaders() {
+  try {
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (!key || !/^sb-.+-auth-token$/.test(key)) continue;
+
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const session = JSON.parse(raw);
+      if (typeof session?.access_token === 'string' && session.access_token) {
+        return { Authorization: `Bearer ${session.access_token}` };
+      }
+    }
+  } catch {
+    // Guests and browsers without a Supabase session use the free tier.
+  }
+
+  return {};
+}
+
 function openDebriefModal(item) {
   document.getElementById('archieDebriefOverlay')?.remove();
   const overlay = document.createElement('div');
@@ -2843,7 +2863,10 @@ function openDebriefModal(item) {
     try {
       const res = await fetch('/api/debug-thinking', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAiAuthorizationHeaders(),
+        },
         body: JSON.stringify({
           questionText: item.prompt,
           userAnswer: item.options[item.selected],
@@ -5391,7 +5414,7 @@ function preloadLessonIntroAssets() {
   preloadedLessonAudio.src = audioCandidates[0];
 
   const video = document.createElement('video');
-  video.preload = 'auto';
+  video.preload = 'metadata';
   let videoIndex = 0;
   const videoCandidates = publicAssetCandidates(LESSON_INTRO_ASSETS.video);
   video.onerror = () => {
@@ -5405,7 +5428,7 @@ function preloadChestVideo() {
   if (chestVideoPreloaded) return;
   chestVideoPreloaded = true;
   const video = document.createElement('video');
-  video.preload = 'auto';
+  video.preload = 'metadata';
   let index = 0;
   const candidates = publicAssetCandidates(CHEST_VIDEO_ASSET);
   video.onerror = () => {

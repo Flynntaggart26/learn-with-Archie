@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { CREATURE_STATE_MACHINES, type CreatureStateMachine, type CreatureState } from '../data/creatureStateMachines';
 import { evaluateAllCreatures, type CreatureMetric } from '../lib/creatureMetrics';
 
@@ -68,8 +68,22 @@ function EcoCard({ creature, metric }: { creature: CreatureStateMachine; metric:
   );
 }
 
+const FISH_CREATURES = CREATURE_STATE_MACHINES.filter((c) => c.category === 'fish');
+const CORAL_CREATURES = CREATURE_STATE_MACHINES.filter((c) => c.category === 'coral');
+
+function countCreatureStates(
+  creatures: CreatureStateMachine[],
+  metrics: Map<string, CreatureMetric>
+): Record<CreatureState, number> {
+  const counts: Record<CreatureState, number> = { HEALTHY: 0, STRESTE: 0, LOST: 0 };
+  for (const c of creatures) {
+    counts[metrics.get(c.id)?.state ?? 'LOST']++;
+  }
+  return counts;
+}
+
 export function EcosystemView(): ReactElement {
-  const [refreshTick, setRefreshTick] = useState(0);
+  const [, setRefreshTick] = useState(0);
 
   useEffect(() => {
     const interval = window.setInterval(() => setRefreshTick((t) => t + 1), 10000);
@@ -81,21 +95,12 @@ export function EcosystemView(): ReactElement {
     };
   }, []);
 
-  const metrics = useMemo(() => evaluateAllCreatures(), [refreshTick]);
+  const metrics = evaluateAllCreatures();
+  const fish = FISH_CREATURES;
+  const corals = CORAL_CREATURES;
 
-  const fish = useMemo(() => CREATURE_STATE_MACHINES.filter((c) => c.category === 'fish'), []);
-  const corals = useMemo(() => CREATURE_STATE_MACHINES.filter((c) => c.category === 'coral'), []);
-
-  const countStates = (creatures: CreatureStateMachine[]): Record<CreatureState, number> => {
-    const counts: Record<CreatureState, number> = { HEALTHY: 0, STRESTE: 0, LOST: 0 };
-    for (const c of creatures) {
-      counts[metrics.get(c.id)?.state ?? 'LOST']++;
-    }
-    return counts;
-  };
-
-  const fishStates = useMemo(() => countStates(fish), [fish, metrics]);
-  const coralStates = useMemo(() => countStates(corals), [corals, metrics]);
+  const fishStates = countCreatureStates(fish, metrics);
+  const coralStates = countCreatureStates(corals, metrics);
 
   return (
     <div className="ecosystem-container" style={{ display: '' }}>

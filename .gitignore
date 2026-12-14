@@ -19,3 +19,8 @@ Thumbs.db
 *.local
 
 .vercel
+
+# agent/tool artifacts
+.freebuff/
+.kilo/
+.playwright-mcp/

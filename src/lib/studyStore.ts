@@ -1,6 +1,7 @@
 import { createInitialCard, reviewCard } from './sm2Engine';
 import { estimateMasteryFromHistory } from './bktEngine';
 import { emitStatsUpdated } from './plannerStore';
+import { rechargeAiEnergy } from './aiRouter';
 import type { Sm2Card, Sm2ReviewResult } from '../types';
 
 /**
@@ -32,7 +33,7 @@ type AccuracyMap = Record<string, TopicAccuracy>;
 
 function readJSON<T>(key: string, fallback: T): T {
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = localStorage.getItem(key);
     if (!raw) {
       return fallback;
     }
@@ -44,7 +45,7 @@ function readJSON<T>(key: string, fallback: T): T {
 
 function writeJSON(key: string, value: unknown): void {
   try {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // ignore quota / availability errors
   }
@@ -156,6 +157,7 @@ export function recordReview(topicId: string, quality: number): Sm2ReviewResult 
   const reviews = readJSON<ReviewMap>(REVIEWS_KEY, {});
   reviews[topicId] = result.card;
   writeJSON(REVIEWS_KEY, reviews);
+  rechargeAiEnergy(3);
   emitStatsUpdated();
 
   queueSyncInBackground('sm2', result.card);

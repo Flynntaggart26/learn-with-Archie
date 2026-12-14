@@ -169,6 +169,15 @@ export async function getCurrentUser(): Promise<User | null> {
   return data.user;
 }
 
+/** Returns a server-verifiable bearer header for AI requests when signed in. */
+export async function getAiAuthorizationHeader(): Promise<Record<string, string>> {
+  if (!supabase) return {};
+
+  const { data, error } = await supabase.auth.getSession();
+  const accessToken = error ? null : data.session?.access_token;
+  return accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+}
+
 export function onAuthStateChange(
   callback: (user: User | null) => void,
 ): () => void {

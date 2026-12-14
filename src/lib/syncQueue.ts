@@ -86,12 +86,17 @@ export async function getPendingEntries(): Promise<SyncQueueEntry[]> {
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(STORE_NAME, 'readonly');
     const store = transaction.objectStore(STORE_NAME);
-    const index = store.index('synced');
-    const request = index.getAll(IDBKeyRange.only(false));
+    // Booleans are not valid IndexedDB keys per W3C spec (IDBKeyRange.only(false)
+    // throws DataError). Read from the store and filter !entry.synced in memory.
+    const request = store.getAll();
 
     request.onsuccess = () => {
       db.close();
-      resolve(request.result as SyncQueueEntry[]);
+      const all = (request.result as SyncQueueEntry[]) ?? [];
+      const pending = all
+        .filter((entry) => !entry.synced)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      resolve(pending);
     };
 
     request.onerror = () => {
@@ -102,20 +107,29 @@ export async function getPendingEntries(): Promise<SyncQueueEntry[]> {
 }
 
 export async function markAsSynced(entryId: string): Promise<void> {
+  return markEntriesAsSynced([entryId]);
+}
+
+export async function markEntriesAsSynced(entryIds: string[]): Promise<void> {
+  if (entryIds.length === 0) {
+    return;
+  }
   const db = await openDatabase();
 
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(STORE_NAME, 'readwrite');
     const store = transaction.objectStore(STORE_NAME);
-    const getRequest = store.get(entryId);
 
-    getRequest.onsuccess = () => {
-      const entry = getRequest.result as SyncQueueEntry | undefined;
-      if (entry) {
-        entry.synced = true;
-        store.put(entry);
-      }
-    };
+    for (const entryId of entryIds) {
+      const getRequest = store.get(entryId);
+      getRequest.onsuccess = () => {
+        const entry = getRequest.result as SyncQueueEntry | undefined;
+        if (entry) {
+          entry.synced = true;
+          store.put(entry);
+        }
+      };
+    }
 
     transaction.oncomplete = () => {
       db.close();
@@ -155,13 +169,15 @@ export async function clearSyncedEntries(): Promise<void> {
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(STORE_NAME, 'readwrite');
     const store = transaction.objectStore(STORE_NAME);
-    const index = store.index('synced');
-    const request = index.openCursor(IDBKeyRange.only(true));
+    const request = store.openCursor();
 
     request.onsuccess = () => {
       const cursor = request.result;
       if (cursor) {
-        store.delete(cursor.primaryKey);
+        const entry = cursor.value as SyncQueueEntry | undefined;
+        if (entry?.synced) {
+          store.delete(cursor.primaryKey);
+        }
         cursor.continue();
       }
     };
@@ -178,25 +194,28 @@ export async function clearSyncedEntries(): Promise<void> {
   });
 }
 
+export const getUnsyncedEntries = getPendingEntries;
+
 export async function flushToSupabase(
   flushCallback: (entries: SyncQueueEntry[]) => Promise<void>,
 ): Promise<void> {
-  const pendingEntries = await getPendingEntries();
-
-  if (pendingEntries.length === 0) {
-    return;
-  }
-
   try {
-    await flushCallback(pendingEntries);
+    if (typeof indexedDB === 'undefined') {
+      return;
+    }
+    const pendingEntries = await getPendingEntries();
 
-    for (const entry of pendingEntries) {
-      await markAsSynced(entry.id);
+    if (pendingEntries.length === 0) {
+      return;
     }
 
+    await flushCallback(pendingEntries);
+    await markEntriesAsSynced(pendingEntries.map((entry) => entry.id));
     await clearSyncedEntries();
   } catch (error) {
-    window.dispatchEvent(new CustomEvent('archie:sync-error', { detail: error }));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('archie:sync-error', { detail: error }));
+    }
   }
 }
 
@@ -207,8 +226,14 @@ export function registerOnlineSyncListener(
     void flushToSupabase(flushCallback);
   };
 
+  if (typeof navigator !== 'undefined' && navigator.onLine) {
+    handleOnline();
+  }
+
   window.addEventListener('online', handleOnline);
   return () => {
     window.removeEventListener('online', handleOnline);
   };
 }
+
+

@@ -1,4 +1,6 @@
 import type { SubjectCategory } from '../types';
+import { rechargeAiEnergy } from './aiRouter';
+import { enqueueMutation } from './syncQueue';
 
 /**
  * plannerStore.ts
@@ -324,10 +326,27 @@ export function getWeekStartKey(date: Date): string {
  */
 export function recordPomodoroCompletion(minutes: number = POMODORO_WORK_SECONDS / 60): void {
   const history = getPomodoroHistory();
-  const today = formatDateKey(new Date());
+  const now = new Date();
+  const today = formatDateKey(now);
   history.completionsByDay[today] = (history.completionsByDay[today] ?? 0) + 1;
   history.focusMinutesByDay[today] = (history.focusMinutesByDay[today] ?? 0) + minutes;
   writeJSON(POMODORO_HISTORY_KEY, history);
+  rechargeAiEnergy(5);
+  try {
+    if (typeof indexedDB !== 'undefined') {
+      const durationMs = Math.round(minutes * 60 * 1000);
+      void enqueueMutation('timer', {
+        id: generateId(),
+        topicId: 'pomodoro-focus',
+        startedAt: new Date(now.getTime() - durationMs).toISOString(),
+        endedAt: now.toISOString(),
+        durationMinutes: minutes,
+        completed: true,
+      }).catch(() => {});
+    }
+  } catch {
+    // Ignore in non-browser environments
+  }
   emitStatsUpdated();
 }
 

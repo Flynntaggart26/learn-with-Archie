@@ -7476,10 +7476,9 @@ body .teacher-beach-theme {
 .roadmap-zigzag-node-wrap { position: relative; z-index: 1; margin: 8px 0; }
 .roadmap-zigzag-node { width: 56px; height: 56px; border-radius: 50%; border: 3px solid var(--border); cursor: pointer; display: flex; align-items: center; justify-content: center; font-family: inherit; transition: var(--transition); }
 .roadmap-zigzag-node:hover { transform: scale(1.1); box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
-.roadmap-zigzag-node.bg-emerald-400 { background: #4ade80; border-color: #4ade80; color: #fff; }
-.roadmap-zigzag-node.bg-\[#0084FF\] { background: #0084FF; border-color: #0084FF; color: #fff; }
+.roadmap-zigzag-node.bg-blue { background: #0084FF; border-color: #0084FF; color: #fff; }
 .roadmap-zigzag-node.bg-slate-100 { background: #f1f5f9; border-color: #cbd5e1; color: #64748b; }
-.roadmap-zigzag-node.bg-\[#0084FF\]\/30 { background: rgba(0,132,255,0.3); border-color: #0084FF; color: #0084FF; }
+.roadmap-zigzag-node.bg-blue-light { background: rgba(0,132,255,0.3); border-color: #0084FF; color: #0084FF; }
 .roadmap-zigzag-label { text-align: center; margin-top: 6px; }
 .roadmap-zigzag-name { font-size: 12px; font-weight: 700; display: block; }
 .roadmap-zigzag-name.text-slate-700 { color: #334155; }
@@ -7489,7 +7488,7 @@ body .teacher-beach-theme {
 .roadmap-legend-item { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
 .roadmap-legend-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
 .roadmap-legend-dot.bg-emerald-400 { background: #4ade80; }
-.roadmap-legend-dot.bg-\[#0084FF\] { background: #0084FF; }
+.roadmap-legend-dot.bg-blue { background: #0084FF; }
 .roadmap-legend-dot.bg-slate-100 { background: #f1f5f9; border: 1px solid #cbd5e1; }
 
 /* ===== Screenshot-style Roadmap (rm-*) ===== */

@@ -9742,88 +9742,151 @@ export const curriculumNodes: TopicNode[] = [
   },
 ];
 
-export const curriculumMap: Map<string, TopicNode> = new Map(
-  curriculumNodes.map((node) => [node.id, node]),
-);
+export const curriculumMap: Map<string, TopicNode> = new Map();
+export const subtopicMap: Map<string, TopicNode> = new Map();
+export const subtopicParentMap: Map<string, TopicNode> = new Map();
+export const dependentsMap: Map<string, TopicNode[]> = new Map();
+export const topLevelByLevelAndSubject: Map<string, TopicNode[]> = new Map();
 
-const subtopicMap: Map<string, TopicNode> = new Map(
-  curriculumNodes.flatMap((node) =>
-    (node.subtopics ?? []).map((sub) => [sub.id, sub] as const),
-  ),
-);
+const topicsByLevelMap: Map<ExamLevel, TopicNode[]> = new Map([
+  ['TYT', []],
+  ['AYT', []],
+]);
+const topicsBySubjectMap: Map<SubjectCategory, TopicNode[]> = new Map();
+const subjectsByLevelSet: Map<ExamLevel, Set<SubjectCategory>> = new Map([
+  ['TYT', new Set<SubjectCategory>()],
+  ['AYT', new Set<SubjectCategory>()],
+]);
+
+// Pass 1: Index all nodes, subtopics, and parent relationships in O(N)
+for (const node of curriculumNodes) {
+  curriculumMap.set(node.id, node);
+
+  if (node.subtopics) {
+    for (const sub of node.subtopics) {
+      subtopicMap.set(sub.id, sub);
+      subtopicParentMap.set(sub.id, node);
+    }
+  }
+}
+
+// Pass 2: Build dependentsMap, level/subject indexes, and topLevelByLevelAndSubject in O(N)
+for (const node of curriculumNodes) {
+  topicsByLevelMap.get(node.level)?.push(node);
+  subjectsByLevelSet.get(node.level)?.add(node.subject);
+
+  let subjList = topicsBySubjectMap.get(node.subject);
+  if (!subjList) {
+    subjList = [];
+    topicsBySubjectMap.set(node.subject, subjList);
+  }
+  subjList.push(node);
+
+  for (const prereqId of node.prerequisites) {
+    let deps = dependentsMap.get(prereqId);
+    if (!deps) {
+      deps = [];
+      dependentsMap.set(prereqId, deps);
+    }
+    deps.push(node);
+  }
+
+  if (!subtopicParentMap.has(node.id)) {
+    const key = `${node.level}:${node.subject}`;
+    let topList = topLevelByLevelAndSubject.get(key);
+    if (!topList) {
+      topList = [];
+      topLevelByLevelAndSubject.set(key, topList);
+    }
+    topList.push(node);
+  }
+}
+
+const subjectsByLevelMap: Map<ExamLevel, SubjectCategory[]> = new Map([
+  ['TYT', Array.from(subjectsByLevelSet.get('TYT') ?? [])],
+  ['AYT', Array.from(subjectsByLevelSet.get('AYT') ?? [])],
+]);
+
+const LEGACY_TOPIC_ID_ALIASES: Record<string, string> = {
+  'ayt-turev': 'ayt-mat-turev',
+  'ayt-integral': 'ayt-mat-integral',
+  'ayt-polinomlar': 'ayt-mat-polinomlar',
+  'tyt-fonksiyonlar': 'tyt-mat-fonksiyonlar',
+  'tyt-denklemler': 'tyt-mat-birinci-derece',
+  'tyt-hareket': 'tyt-fiz-hareket-kuvvet',
+  'ayt-is-enerji': 'ayt-fiz-enerji-momentum',
+  'tyt-biy-canlilarin-siniflandirilmasi': 'tyt-biy-canlilar-dunyasi',
+  'tyt-matematik-temel-kavramlar': 'tyt-mat-temel-kavramlar',
+  'tyt-uslu': 'tyt-mat-uslu-ifadeler',
+};
+
+export function resolveCanonicalTopicId(topicId: string): string {
+  return LEGACY_TOPIC_ID_ALIASES[topicId] ?? topicId;
+}
 
 export function getTopicById(topicId: string): TopicNode | undefined {
-  return curriculumMap.get(topicId) ?? subtopicMap.get(topicId);
+  const canonicalId = resolveCanonicalTopicId(topicId);
+  return curriculumMap.get(canonicalId) ?? subtopicMap.get(canonicalId);
+}
+
+export function getParentTopic(topicId: string): TopicNode | undefined {
+  const canonicalId = resolveCanonicalTopicId(topicId);
+  return subtopicParentMap.get(canonicalId);
 }
 
 export function getPrerequisites(topicId: string): TopicNode[] {
-  const node = curriculumMap.get(topicId);
+  const canonicalId = resolveCanonicalTopicId(topicId);
+  const node = curriculumMap.get(canonicalId) ?? subtopicMap.get(canonicalId);
   if (!node) {
     return [];
   }
   return node.prerequisites
-    .map((prereqId) => curriculumMap.get(prereqId))
+    .map((prereqId) => curriculumMap.get(prereqId) ?? subtopicMap.get(prereqId))
     .filter((topic): topic is TopicNode => topic !== undefined);
 }
 
 export function getDependents(topicId: string): TopicNode[] {
-  return curriculumNodes.filter((node) => node.prerequisites.includes(topicId));
+  const canonicalId = resolveCanonicalTopicId(topicId);
+  return dependentsMap.get(canonicalId) ?? [];
 }
 
 export function getTopicsByLevel(level: ExamLevel): TopicNode[] {
-  return curriculumNodes.filter((node) => node.level === level);
+  return topicsByLevelMap.get(level) ?? [];
 }
 
 export function getTopicsBySubject(subject: SubjectCategory): TopicNode[] {
-  return curriculumNodes.filter((node) => node.subject === subject);
+  return topicsBySubjectMap.get(subject) ?? [];
 }
 
 /**
  * Returns the unique list of subjects that have at least one topic at the
- * given exam level.
+ * given exam level in O(1) time.
  */
 export function getSubjectsByLevel(level: ExamLevel): SubjectCategory[] {
-  const subjects = new Set<SubjectCategory>();
-  for (const node of curriculumNodes) {
-    if (node.level === level) {
-      subjects.add(node.subject);
-    }
-  }
-  return Array.from(subjects);
+  return subjectsByLevelMap.get(level) ?? [];
 }
 
 /**
- * Returns the top-level (parent) topics for a given subject at a given level.
+ * Returns the top-level (parent) topics for a given subject at a given level in O(1) time.
  * A top-level topic is one that is not listed as a subtopic of any other node.
  */
 export function getTopLevelTopics(
   subject: SubjectCategory,
   level: ExamLevel,
 ): TopicNode[] {
-  const allSubtopicIds = new Set<string>();
-  for (const node of curriculumNodes) {
-    if (node.subtopics) {
-      for (const sub of node.subtopics) {
-        allSubtopicIds.add(sub.id);
-      }
-    }
-  }
-
-  return curriculumNodes.filter(
-    (node) =>
-      node.subject === subject &&
-      node.level === level &&
-      !allSubtopicIds.has(node.id),
-  );
+  return topLevelByLevelAndSubject.get(`${level}:${subject}`) ?? [];
 }
 
 /**
- * Returns the subtopics for a given topic node.
+ * Returns the subtopics for a given topic node in O(1) time.
  */
 export function getSubtopics(topicId: string): TopicNode[] {
-  const node = curriculumMap.get(topicId);
+  const canonicalId = resolveCanonicalTopicId(topicId);
+  const node = curriculumMap.get(canonicalId);
   if (!node || !node.subtopics) {
     return [];
   }
   return node.subtopics;
 }
+
+

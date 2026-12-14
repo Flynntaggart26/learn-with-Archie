@@ -1,4 +1,5 @@
-import { useState, type FormEvent, type ReactElement } from 'react';
+import { WelcomeView } from './WelcomeView';
+import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { signInWithEmail, signUpWithEmail } from '../lib/supabase';
 
 interface SignUpViewProps {
@@ -7,6 +8,12 @@ interface SignUpViewProps {
 
 export function SignUpView({ onAuthenticated }: SignUpViewProps): ReactElement {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [showLogin, setShowLogin] = useState(window.location.hash === '#giris');
+  useEffect(() => {
+    const sync = () => setShowLogin(window.location.hash === '#giris');
+    window.addEventListener('hashchange', sync);
+    return () => window.removeEventListener('hashchange', sync);
+  }, []);
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -42,9 +49,12 @@ export function SignUpView({ onAuthenticated }: SignUpViewProps): ReactElement {
     }
   };
 
+  if (!showLogin) return <WelcomeView />;
+
   return (
     <div className="auth-view">
       <div className="auth-card">
+        <a href="#baslangic">← Ana sayfa</a>
         <div className="auth-logo">
           <svg viewBox="0 0 48 48" className="logo-icon">
             <circle cx="24" cy="24" r="22" fill="#00D8F6" />

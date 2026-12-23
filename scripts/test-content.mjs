@@ -11,6 +11,13 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
 
+const localStore = new Map();
+globalThis.localStorage = {
+  getItem: (key) => localStore.get(key) ?? null,
+  setItem: (key, value) => localStore.set(key, String(value)),
+  removeItem: (key) => localStore.delete(key),
+};
+
 let viteServer;
 let failures = 0;
 const results = [];
@@ -42,10 +49,17 @@ try {
   const qbMod = await viteServer.ssrLoadModule('/src/data/questionBank.ts');
   const tcMod = await viteServer.ssrLoadModule('/src/data/topicContent.ts');
   const curMod = await viteServer.ssrLoadModule('/src/data/curriculum.ts');
+  const studyStoreMod = await viteServer.ssrLoadModule('/src/lib/studyStore.ts');
 
-  const { questionBank, getBankQuestions } = qbMod;
+  const { questionBank, getBankQuestions, getRemedialQuestions } = qbMod;
   const { getTopicContent } = tcMod;
   const { curriculumNodes } = curMod;
+  const {
+    beginDetectorAssessment,
+    getMasteryDisplayPercent,
+    getLatestDetectorScore,
+    recordDetectorScore,
+  } = studyStoreMod;
 
   await test('questionBank is a non-empty array', async () => {
     assert.ok(Array.isArray(questionBank), 'questionBank must be an array');
@@ -95,6 +109,35 @@ try {
         assert.ok(it.question && it.explanation);
       }
     }
+  });
+
+  await test('remedial recommendations include topic-matched bank items and the generated question', async () => {
+    const similarQuestion = {
+      question: 'Yeni türev sorusu',
+      options: ['A', 'B', 'C', 'D', 'E'],
+      correctIndex: 1,
+      explanation: 'Açıklama',
+      socraticHint: 'İpucu',
+    };
+    const recommendations = getRemedialQuestions('ayt-mat-turev', similarQuestion);
+    assert.ok(recommendations.length > 1, 'expected a matched bank question and generated question');
+    assert.ok(recommendations.slice(0, -1).every((item) => item.source === 'question-bank'));
+    assert.equal(recommendations.at(-1).source, 'detector');
+    assert.equal(recommendations.at(-1).question, similarQuestion.question);
+  });
+
+  await test('latest detector score overrides mastery display and rejects stale results', async () => {
+    recordDetectorScore('ayt-mat-turev', 39);
+    assert.equal(getLatestDetectorScore('ayt-mat-turev'), 39);
+    assert.equal(getMasteryDisplayPercent('ayt-mat-turev'), 39);
+
+    recordDetectorScore('ayt-mat-turev', 70);
+    assert.equal(getMasteryDisplayPercent('ayt-mat-turev'), 70);
+    const stale = beginDetectorAssessment('ayt-mat-turev');
+    const latest = beginDetectorAssessment('ayt-mat-turev');
+    assert.equal(recordDetectorScore('ayt-mat-turev', 20, stale), false);
+    assert.equal(recordDetectorScore('ayt-mat-turev', 45, latest), true);
+    assert.equal(getMasteryDisplayPercent('ayt-mat-turev'), 45);
   });
 
   await test('every curriculum node resolves to structured content', async () => {

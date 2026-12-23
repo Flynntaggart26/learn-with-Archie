@@ -5,7 +5,11 @@ import {
   getSubtopics,
 } from '../data/curriculum';
 import type { ExamLevel, SubjectCategory, TopicNode } from '../types';
-import { getMasteryDisplayPercent, masteryColor } from '../lib/studyStore';
+import {
+  getLatestDetectorScore,
+  getMasteryDisplayPercent,
+  masteryColor,
+} from '../lib/studyStore';
 import { CLASS_ICONS } from '../lib/plannerStore';
 
 /** All subjects the user can pick from, with emoji labels. */
@@ -158,6 +162,7 @@ export function RoadmapView(): ReactElement {
           <div className="roadmap-bubbles">
             {mainTopics.map((t) => {
               const pct = getMasteryDisplayPercent(t.id);
+              const hasDetectorScore = getLatestDetectorScore(t.id) !== null;
               const color = masteryColor(pct);
               const isActive = selectedMainTopic?.id === t.id;
               return (
@@ -176,7 +181,7 @@ export function RoadmapView(): ReactElement {
                     className="roadmap-bubble-mastery"
                     style={{ color, borderColor: color }}
                   >
-                    {pct > 0 ? `${pct}%` : '—'}
+                    {pct > 0 || hasDetectorScore ? `${pct}%` : '—'}
                   </span>
                   <span className="roadmap-bubble-meta">
                     ⏱ {t.estimatedMinutes} dk · {difficultyLabel(t.difficulty)}
@@ -207,6 +212,7 @@ export function RoadmapView(): ReactElement {
           <div className="roadmap-bubbles">
             {subtopics.map((s) => {
               const pct = getMasteryDisplayPercent(s.id);
+              const hasDetectorScore = getLatestDetectorScore(s.id) !== null;
               const color = masteryColor(pct);
               const isActive = selectedSubtopic?.id === s.id;
               return (
@@ -222,7 +228,7 @@ export function RoadmapView(): ReactElement {
                     className="roadmap-bubble-mastery"
                     style={{ color, borderColor: color }}
                   >
-                    {pct > 0 ? `${pct}%` : '—'}
+                    {pct > 0 || hasDetectorScore ? `${pct}%` : '—'}
                   </span>
                   <span className="roadmap-bubble-meta">
                     ⏱ {s.estimatedMinutes} dk · {difficultyLabel(s.difficulty)}
@@ -242,11 +248,18 @@ export function RoadmapView(): ReactElement {
 
     const cardFor = (node: TopicNode): ReactElement => {
       const pct = getMasteryDisplayPercent(node.id);
+      const hasDetectorScore = getLatestDetectorScore(node.id) !== null;
       const isMastered = pct >= 70;
-      const isStarted = pct > 0;
-      const isWeak = pct > 0 && pct < 40;
+      const isStarted = pct > 0 || hasDetectorScore;
+      const isWeak = isStarted && pct < 40;
       const state = isMastered ? 'done' : isStarted ? 'active' : 'locked';
-      const pill = isMastered ? 'Tamamlandı' : isStarted ? 'Devam Ediyor' : 'Kilitli 🔒';
+      const pill = isMastered
+        ? 'Tamamlandı'
+        : isWeak
+          ? 'Eksik / Yanlış'
+          : isStarted
+            ? 'Devam Ediyor'
+            : 'Kilitli 🔒';
       const bar = state === 'locked' ? 0 : Math.max(pct, isMastered ? 100 : pct);
       return (
         <button

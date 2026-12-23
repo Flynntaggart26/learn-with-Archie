@@ -18,7 +18,9 @@ import {
   getMasteryDisplayPercent,
   getMasteryLabel,
   masteryColor,
+  beginDetectorAssessment,
   recordAttempt,
+  recordDetectorScore,
   recordReview,
 } from '../lib/studyStore';
 import { CLASS_ICONS } from '../lib/plannerStore';
@@ -32,7 +34,11 @@ import {
   setCachedAiResponse,
   type MicroQuizItem,
 } from '../lib/aiRouter';
-import { getBankQuestions } from '../data/questionBank';
+import {
+  getBankQuestions,
+  getRemedialQuestions,
+  type RemedialQuestion,
+} from '../data/questionBank';
 import StudyContentPanel from './StudyContentPanel';
 import { addToSemanticCache, findSemanticCacheHit } from '../lib/semanticCache';
 import {
@@ -49,6 +55,11 @@ import { awardWeakQuizOysters } from '../lib/feynmanEngine';
 import { Whiteboard } from './Whiteboard';
 import { ArchieMascot } from './ArchieMascot';
 import { getAiAuthorizationHeader } from '../lib/supabase';
+import {
+  requestDetectorEvaluation,
+  type DetectorEvaluation,
+} from '../lib/detectorEval';
+import { RemedialQuestionRecommendations } from './RemedialQuestionRecommendations';
 
 interface StudyViewProps {
   onMascotState?: (state: 'idle' | 'focus' | 'success' | 'warning') => void;
@@ -62,6 +73,16 @@ interface QuizQuestion {
   explanation?: string;
   socraticHint?: string;
   wrongBookEntryId?: string;
+}
+
+interface DetectorFeedbackState {
+  requestKey: string;
+  topicId: string;
+  questionIndex: number;
+  pending: boolean;
+  error?: boolean;
+  evaluation?: DetectorEvaluation;
+  recommendations?: RemedialQuestion[];
 }
 
 // Lightweight per-topic question bank so the quiz can run fully offline.
@@ -564,6 +585,8 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
   const [isWrongBookQuiz, setIsWrongBookQuiz] = useState(false);
   const [lastWrongEntry, setLastWrongEntry] = useState<WrongBookEntry | null>(null);
   const [earnedOystersResult, setEarnedOystersResult] = useState<number>(0);
+  const [detectorFeedback, setDetectorFeedback] = useState<DetectorFeedbackState | null>(null);
+  const [quizRunId, setQuizRunId] = useState(0);
   const [phase, setPhase] = useState<'setup' | 'quiz' | 'result'>('setup');
   const [suggestedQuality, setSuggestedQuality] = useState(0);
   const [reviewResult, setReviewResult] = useState<{
@@ -614,6 +637,7 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
 
   const startQuiz = (topicId?: string, customQuestions?: QuizQuestion[], fromWrongBook = false): void => {
     const id = resolveCanonicalTopicId(topicId ?? selectedTopicId);
+    setQuizRunId((value) => value + 1);
     onMascotState?.('focus');
     setSelectedTopicId(id);
     setQuestions(customQuestions ?? getQuestionsForTopic(id));
@@ -623,6 +647,7 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
     setConfidence(null);
     setShowWhiteboard(false);
     setDebriefHint(null);
+    setDetectorFeedback(null);
     setIsAiDebriefLoaded(false);
     setIsLoadingHint(false);
     setLastWrongEntry(null);
@@ -783,6 +808,46 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
     setSelectedOption(index);
     const q = questions[currentIndex];
     const isCorrect = index === q.answerIndex;
+    const requestKey = `${quizRunId}:${currentIndex}`;
+    const userAnswer = q.options[index] || '';
+    const topic = getTopicById(selectedTopicId);
+    const parent = getParentTopic(selectedTopicId);
+    const detectorTicket = beginDetectorAssessment(selectedTopicId);
+    setDetectorFeedback({
+      requestKey,
+      topicId: selectedTopicId,
+      questionIndex: currentIndex,
+      pending: true,
+    });
+    void requestDetectorEvaluation({
+      topicId: selectedTopicId,
+      topicName: topic?.name ?? selectedTopicId,
+      subject: topic?.subject ?? parent?.subject ?? 'Matematik',
+      level: topic?.level ?? parent?.level ?? level,
+      subtopicTitle: parent && topic && parent.id !== topic.id ? topic.name : undefined,
+      questionContext: q.prompt,
+      studentAnswer: userAnswer,
+      expectedAnswer: q.options[q.answerIndex] || '',
+      explanation: q.explanation ?? '',
+    }).then((evaluation) => {
+      if (!recordDetectorScore(selectedTopicId, evaluation.score, detectorTicket)) return;
+      setDetectorFeedback((current) => current?.requestKey === requestKey
+        ? {
+            ...current,
+            pending: false,
+            evaluation,
+            recommendations: evaluation.status === 'correct'
+              ? []
+              : getRemedialQuestions(selectedTopicId, evaluation.similarQuestion),
+          }
+        : current);
+      setRefreshKey((value) => value + 1);
+    }).catch((error: unknown) => {
+      console.error('Detector evaluation failed:', error);
+      setDetectorFeedback((current) => current?.requestKey === requestKey
+        ? { ...current, pending: false, error: true }
+        : current);
+    });
 
     if (q.wrongBookEntryId) {
       markWrongEntryResolved(q.wrongBookEntryId, isCorrect);
@@ -894,6 +959,7 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
       finishQuiz();
       return;
     }
+    setDetectorFeedback(null);
     setCurrentIndex((prev) => prev + 1);
     setSelectedOption(null);
     setConfidence(null);
@@ -1509,6 +1575,8 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
           </div>
         )}
 
+        {renderDetectorFeedback()}
+
         {activeTopic && (
           <div className="study-topic-context">
             {activeTopic.subject} • {activeTopic.name}
@@ -1526,6 +1594,57 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
               : '▶️ Sonraki Soru'}
           </button>
         )}
+      </div>
+    );
+  };
+
+  const renderDetectorFeedback = (): ReactElement | null => {
+    const feedback = detectorFeedback?.topicId === selectedTopicId &&
+      detectorFeedback.questionIndex === currentIndex
+      ? detectorFeedback
+      : null;
+    if (
+      !feedback ||
+      (!feedback.pending && !feedback.error && !feedback.evaluation)
+    ) {
+      return null;
+    }
+
+    return (
+      <div aria-live="polite" style={{ marginTop: '12px' }}>
+        {feedback.pending && (
+        <p style={{ color: 'var(--text-secondary, #475569)', fontSize: '12px' }}>
+            Akademik doğruluk değerlendiriliyor...
+          </p>
+        )}
+        {feedback.error && (
+        <p style={{ color: '#92400e', fontSize: '12px' }}>
+            Doğruluk değerlendirmesi alınamadı; mevcut soru puanlaması korundu.
+          </p>
+        )}
+        {feedback.evaluation && (
+        <div
+          style={{
+            color: feedback.evaluation.status === 'correct' ? '#166534' : '#92400e',
+            fontSize: '12px',
+            fontWeight: 700,
+          }}
+        >
+            Akademik doğruluk: %{feedback.evaluation.score} · {
+              feedback.evaluation.status === 'correct'
+                ? 'Tamamlandı'
+                : feedback.evaluation.status === 'neutral'
+                  ? 'Geliştirilmeli'
+                  : 'Tekrar gerekli'
+            }
+            {feedback.evaluation.misconception && (
+              <p style={{ margin: '4px 0 0', color: '#92400e', fontWeight: 400 }}>
+                Kavram yanılgısı: {feedback.evaluation.misconception}
+              </p>
+            )}
+          </div>
+        )}
+        <RemedialQuestionRecommendations questions={feedback.recommendations ?? []} />
       </div>
     );
   };
@@ -1550,6 +1669,8 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
           {topicName} konusunda {correctCount}/{questions.length} doğru yaptın
           ({accuracy}%).
         </p>
+
+        {renderDetectorFeedback()}
 
         {earnedOystersResult > 0 && (
           <div

@@ -1,4 +1,5 @@
 import type { MicroQuizItem } from '../lib/aiRouter';
+import { getTopicById, resolveCanonicalTopicId } from './curriculum';
 
 /**
  * Static YKS-style question bank — real subject questions served at $0 cost
@@ -13,6 +14,10 @@ import type { MicroQuizItem } from '../lib/aiRouter';
 export interface BankQuestion extends MicroQuizItem {
   subject: string;
   keywords: string[];
+}
+
+export interface RemedialQuestion extends MicroQuizItem {
+  source: 'question-bank' | 'detector';
 }
 
 const q = (
@@ -2549,22 +2554,8 @@ export function getBankQuestions(
   count = 5
 ): MicroQuizItem[] {
   if (!subject) return [];
-  const subjNorm = normalize(subject);
-  const topicNorm = normalize(topicName ?? '');
-  const pool = questionBank.filter((item) => normalize(item.subject) === subjNorm);
-  if (pool.length === 0) return [];
-
-  const scored = pool.map((item) => {
-    let score = 0;
-    for (const kw of item.keywords) {
-      const k = normalize(kw);
-      if (topicNorm && topicNorm.includes(k)) score += 2;
-      else if (k && topicNorm && k.split(' ').some((w) => w.length > 3 && topicNorm.includes(w))) score += 1;
-    }
-    return { item, score };
-  });
-
-  scored.sort((a, b) => b.score - a.score);
+  const scored = rankBankQuestions(subject, topicName);
+  if (scored.length === 0) return [];
   const top = scored.filter((s) => s.score > 0).map((s) => s.item);
   const rest = scored.filter((s) => s.score === 0).map((s) => s.item);
   const ordered = [...top, ...rest];
@@ -2580,4 +2571,49 @@ export function getBankQuestions(
     explanation,
     socraticHint,
   }));
+}
+
+function rankBankQuestions(
+  subject: string,
+  topicName: string | undefined,
+): Array<{ item: BankQuestion; score: number }> {
+  const subjNorm = normalize(subject);
+  const topicNorm = normalize(topicName ?? '');
+  const scored = questionBank
+    .filter((item) => normalize(item.subject) === subjNorm)
+    .map((item) => {
+      let score = 0;
+      for (const kw of item.keywords) {
+        const k = normalize(kw);
+        if (topicNorm && topicNorm.includes(k)) score += 2;
+        else if (k && topicNorm && k.split(' ').some((w) => w.length > 3 && topicNorm.includes(w))) score += 1;
+      }
+      return { item, score };
+    });
+  scored.sort((a, b) => b.score - a.score);
+  return scored;
+}
+
+export function getRemedialQuestions(
+  topicId: string,
+  similarQuestion: MicroQuizItem | null = null,
+  count = 3,
+): RemedialQuestion[] {
+  const topic = getTopicById(resolveCanonicalTopicId(topicId));
+  if (!topic) return [];
+
+  const bankQuestions = getBankQuestions(topic.subject, topic.name, count)
+    .map((item) => ({
+      ...item,
+      source: 'question-bank' as const,
+    }));
+
+  if (!similarQuestion) return bankQuestions;
+  return [
+    ...bankQuestions,
+    {
+      ...similarQuestion,
+      source: 'detector',
+    },
+  ];
 }

@@ -1,5 +1,5 @@
 import { createInitialCard, reviewCard } from './sm2Engine';
-import { estimateMasteryFromHistory } from './bktEngine';
+import { detectorScoreToMasteryProbability, estimateMasteryFromHistory } from './bktEngine';
 import { emitStatsUpdated } from './plannerStore';
 import { rechargeAiEnergy } from './aiRouter';
 import type { Sm2Card, Sm2ReviewResult } from '../types';
@@ -14,6 +14,7 @@ import type { Sm2Card, Sm2ReviewResult } from '../types';
 const REVIEWS_KEY = 'archie.sm2.reviews';
 const HISTORY_KEY = 'archie.mastery.history';
 const ATTEMPTS_KEY = 'archie.quiz.attempts';
+const DETECTOR_SCORES_KEY = 'archie.mastery.detector-scores';
 
 export interface AttemptRecord {
   topicId: string;
@@ -30,6 +31,15 @@ export interface TopicAccuracy {
 
 type ReviewMap = Record<string, Sm2Card>;
 type AccuracyMap = Record<string, TopicAccuracy>;
+type DetectorScoreMap = Record<string, number>;
+
+let detectorRequestSequence = 0;
+const latestDetectorRequests = new Map<string, number>();
+
+export interface DetectorAssessmentTicket {
+  topicId: string;
+  sequence: number;
+}
 
 function readJSON<T>(key: string, fallback: T): T {
   try {
@@ -72,6 +82,45 @@ export function getAllAccuracies(): AccuracyMap {
 
 export function getAttempts(): AttemptRecord[] {
   return readJSON<AttemptRecord[]>(ATTEMPTS_KEY, []);
+}
+
+export function getLatestDetectorScore(topicId: string): number | null {
+  const scores = readJSON<DetectorScoreMap>(DETECTOR_SCORES_KEY, {});
+  const score = scores[topicId];
+  return typeof score === 'number' && Number.isFinite(score) ? score : null;
+}
+
+export function beginDetectorAssessment(topicId: string): DetectorAssessmentTicket {
+  if (!topicId.trim()) {
+    throw new Error('A valid topicId is required.');
+  }
+  const sequence = ++detectorRequestSequence;
+  latestDetectorRequests.set(topicId, sequence);
+  return { topicId, sequence };
+}
+
+export function recordDetectorScore(
+  topicId: string,
+  score: number,
+  ticket?: DetectorAssessmentTicket,
+): boolean {
+  if (!topicId.trim() || !Number.isFinite(score)) {
+    throw new Error('A valid topicId and detector score are required.');
+  }
+  if (
+    ticket &&
+    (
+      ticket.topicId !== topicId ||
+      latestDetectorRequests.get(topicId) !== ticket.sequence
+    )
+  ) {
+    return false;
+  }
+  const scores = readJSON<DetectorScoreMap>(DETECTOR_SCORES_KEY, {});
+  scores[topicId] = Math.round(Math.min(100, Math.max(0, score)));
+  writeJSON(DETECTOR_SCORES_KEY, scores);
+  emitStatsUpdated();
+  return true;
 }
 
 /**
@@ -196,6 +245,11 @@ export function getMasteryProbability(topicId: string): number {
  * confidence.
  */
 export function getMasteryDisplayPercent(topicId: string): number {
+  const detectorScore = getLatestDetectorScore(topicId);
+  if (detectorScore !== null) {
+    return Math.round(detectorScoreToMasteryProbability(detectorScore) * 100);
+  }
+
   const accuracy = getAccuracy(topicId);
   if (!accuracy || accuracy.total === 0) {
     return 0;

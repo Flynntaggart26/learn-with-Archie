@@ -38,6 +38,13 @@ import { ArchieMascot } from './ArchieMascot';
 import { Whiteboard } from './Whiteboard';
 import { getAiAuthorizationHeader } from '../lib/supabase';
 import { getTierLimits } from '../lib/userTier';
+import { getRemedialQuestions, type RemedialQuestion } from '../data/questionBank';
+import {
+  requestDetectorEvaluation,
+  type DetectorStatus,
+} from '../lib/detectorEval';
+import { beginDetectorAssessment, recordDetectorScore } from '../lib/studyStore';
+import { RemedialQuestionRecommendations } from './RemedialQuestionRecommendations';
 
 type TeacherMode = 'socratic_tutor' | 'feynman_student';
 
@@ -49,6 +56,12 @@ interface ChatMessage {
   feynmanScore?: number;
   oystersEarned?: number;
   cached?: boolean;
+  detectorPending?: boolean;
+  detectorScore?: number;
+  detectorStatus?: DetectorStatus;
+  detectorMisconception?: string | null;
+  detectorError?: boolean;
+  detectorRecommendations?: RemedialQuestion[];
 }
 
 interface SpeechRecognitionAlternativeItem {
@@ -152,6 +165,7 @@ export function AiTeacherView(): ReactElement {
   const [isListening, setIsListening] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const msgCounterRef = useRef<number>(4);
+  const isLemmy = teacherMode === 'feynman_student';
 
   const nextMsgId = (): string => {
     msgCounterRef.current += 1;
@@ -298,6 +312,7 @@ export function AiTeacherView(): ReactElement {
       timestamp: formatCurrentTime(),
       feynmanScore: feynmanBreakdown?.score,
       oystersEarned: earnedOysters > 0 ? earnedOysters : undefined,
+      detectorPending: isLemmy && Boolean(telemetry.topicId),
     };
 
     const recentHistory = messages.slice(-6).map((m) => ({
@@ -307,6 +322,46 @@ export function AiTeacherView(): ReactElement {
 
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
+
+    if (isLemmy && telemetry.topicId) {
+      const detectorTicket = beginDetectorAssessment(telemetry.topicId);
+      const questionContext = [...recentHistory]
+        .reverse()
+        .find((message) => message.role === 'assistant')?.text ?? '';
+      void requestDetectorEvaluation({
+        topicId: telemetry.topicId,
+        topicName: telemetry.topicTitle,
+        subject: telemetry.subject,
+        level: telemetry.level,
+        subtopicTitle: telemetry.subtopicTitle,
+        questionContext,
+        studentAnswer: query,
+      }).then((evaluation) => {
+        recordDetectorScore(telemetry.topicId, evaluation.score, detectorTicket);
+        const recommendations = evaluation.status === 'correct'
+          ? []
+          : getRemedialQuestions(telemetry.topicId, evaluation.similarQuestion);
+        setMessages((prev) => prev.map((message) => (
+          message.id === userMsg.id
+            ? {
+                ...message,
+                detectorPending: false,
+                detectorScore: evaluation.score,
+                detectorStatus: evaluation.status,
+                detectorMisconception: evaluation.misconception,
+                detectorRecommendations: recommendations,
+              }
+            : message
+        )));
+      }).catch((error: unknown) => {
+        console.error('Detector evaluation failed:', error);
+        setMessages((prev) => prev.map((message) => (
+          message.id === userMsg.id
+            ? { ...message, detectorPending: false, detectorError: true }
+            : message
+        )));
+      });
+    }
 
     // 2. Zero-Cost First Check: If Feynman explanation is brief (< 45 score), respond locally in 0ms!
     if (teacherMode === 'feynman_student' && feynmanBreakdown && feynmanBreakdown.score < 45) {
@@ -901,6 +956,33 @@ export function AiTeacherView(): ReactElement {
                     📊 Feynman: %{msg.feynmanScore}
                   </span>
                 )}
+                {msg.detectorPending && (
+                  <span style={{ fontSize: '11px', color: 'var(--text-secondary, #475569)' }}>
+                    Akademik doğruluk değerlendiriliyor...
+                  </span>
+                )}
+                {typeof msg.detectorScore === 'number' && msg.detectorStatus && (
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      color: msg.detectorStatus === 'correct' ? '#166534' : '#92400e',
+                      fontWeight: 700,
+                    }}
+                  >
+                    Doğruluk: %{msg.detectorScore} · {
+                      msg.detectorStatus === 'correct'
+                        ? 'Doğru'
+                        : msg.detectorStatus === 'neutral'
+                          ? 'Geliştirilebilir'
+                          : 'Tekrar gerekli'
+                    }
+                  </span>
+                )}
+                {msg.detectorError && (
+                  <span style={{ fontSize: '11px', color: '#92400e' }}>
+                    Doğruluk değerlendirmesi alınamadı; anlatım berraklığı puanın değişmedi.
+                  </span>
+                )}
                 {typeof msg.oystersEarned === 'number' && msg.oystersEarned > 0 && (
                   <span style={{ fontSize: '11px', color: '#fbbf24', fontWeight: 700 }}>
                     +{msg.oystersEarned} 🪸
@@ -925,6 +1007,14 @@ export function AiTeacherView(): ReactElement {
                   </button>
                 )}
               </div>
+              {msg.detectorMisconception && (
+                <p style={{ margin: '8px 0 0', color: '#92400e', fontSize: '12px' }}>
+                  Kavram yanılgısı: {msg.detectorMisconception}
+                </p>
+              )}
+              {msg.detectorRecommendations && (
+                <RemedialQuestionRecommendations questions={msg.detectorRecommendations} />
+              )}
             </div>
           </div>
         ))}

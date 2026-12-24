@@ -237,7 +237,7 @@ export async function getDebriefHint(arg1, arg2, arg3, arg4, arg5, arg6) {
     correctAnswer: c,
     telemetry,
   });
-  const cached = await getCachedResponse(cacheKey);
+  const cached = requestContext?.bypassCache ? null : await getCachedResponse(cacheKey);
   if (cached && typeof cached.hint === 'string') {
     return cached.hint;
   }
@@ -260,11 +260,14 @@ export async function getDebriefHint(arg1, arg2, arg3, arg4, arg5, arg6) {
     apiKeyOverride: apiKey,
   });
 
-  setCachedResponse(cacheKey, { hint, reply: hint, mode: 'debrief' });
+  if (!requestContext?.bypassCache) {
+    setCachedResponse(cacheKey, { hint, reply: hint, mode: 'debrief' });
+  }
   return hint;
 }
 
 export async function handleAiRequest(body = {}, apiKey = undefined, requestContext = {}) {
+  const bypassCache = requestContext?.bypassCache === true;
   const rawMode = typeof body.mode === 'string' ? body.mode : 'debrief';
   const mode = ['debrief', 'socratic_tutor', 'feynman_student', 'micro_quiz_gen', 'detector_eval'].includes(rawMode)
     ? rawMode
@@ -293,7 +296,7 @@ export async function handleAiRequest(body = {}, apiKey = undefined, requestCont
       correctAnswer,
       telemetry,
     });
-    const cached = await getCachedResponse(cacheKey);
+    const cached = bypassCache ? null : await getCachedResponse(cacheKey);
     if (cached) {
       return { ...cached, cached: true };
     }
@@ -325,7 +328,7 @@ export async function handleAiRequest(body = {}, apiKey = undefined, requestCont
       telemetry,
       history,
     });
-    const cached = await getCachedResponse(cacheKey);
+    const cached = bypassCache ? null : await getCachedResponse(cacheKey);
     if (cached) {
       return { ...cached, cached: true };
     }
@@ -359,7 +362,7 @@ export async function handleAiRequest(body = {}, apiKey = undefined, requestCont
     });
 
     const payload = { hint: reply, reply, mode, cached: false };
-    setCachedResponse(cacheKey, payload);
+    if (!bypassCache) setCachedResponse(cacheKey, payload);
     return payload;
   }
 
@@ -401,7 +404,7 @@ export async function handleAiRequest(body = {}, apiKey = undefined, requestCont
       questionText: JSON.stringify(evaluationContext),
       userAnswer: studentAnswer,
     });
-    const cached = await getCachedResponse(cacheKey);
+    const cached = bypassCache ? null : await getCachedResponse(cacheKey);
     if (cached) return cached;
 
     const rawResponse = await callRoutedModel({
@@ -415,7 +418,7 @@ export async function handleAiRequest(body = {}, apiKey = undefined, requestCont
       apiKeyOverride: apiKey,
     });
     const evaluation = parseDetectorEvaluation(rawResponse);
-    setCachedResponse(cacheKey, evaluation, Date.now(), mode);
+    if (!bypassCache) setCachedResponse(cacheKey, evaluation, Date.now(), mode);
     return evaluation;
   }
 
@@ -445,7 +448,7 @@ export async function handleAiRequest(body = {}, apiKey = undefined, requestCont
     questionText: `${level}:${subject}:${topicName}`,
     topicId,
   });
-  const cached = await getCachedResponse(cacheKey);
+  const cached = bypassCache ? null : await getCachedResponse(cacheKey);
   if (cached) {
     return { ...cached, cached: true };
   }
@@ -521,7 +524,7 @@ export async function handleAiRequest(body = {}, apiKey = undefined, requestCont
     mode: 'micro_quiz_gen',
     cached: false,
   };
-  setCachedResponse(cacheKey, payload);
+  if (!bypassCache) setCachedResponse(cacheKey, payload);
   return payload;
 }
 

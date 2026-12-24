@@ -153,11 +153,17 @@ async function callProvider(provider, {
   const requestBody = {
     model: provider.model,
     messages: [{ role: 'system', content: systemPrompt }, ...messages],
-    max_tokens: maxTokens,
     temperature,
     stream: false,
   };
 
+  if (provider.id === 'groq') {
+    requestBody.max_completion_tokens = maxTokens;
+    requestBody.reasoning_effort = 'low';
+    requestBody.include_reasoning = false;
+  } else {
+    requestBody.max_tokens = maxTokens;
+  }
   if (provider.id === 'llmtr') requestBody.reasoning = false;
 
   let response;

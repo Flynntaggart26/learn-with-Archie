@@ -53,6 +53,11 @@ export {
   getTasks,
   getFocusLog,
   getProgress,
+  getMasteryPercent,
+  isTopicCompleted,
+  requestLegacyChatReply,
+  requestLegacyDetectorEvaluation,
+  detectorFeedbackText,
   getAllTopics,
   getAquarium,
   saveAquarium,
@@ -71,7 +76,8 @@ try {
 const {
   CREATURE_STATE_MACHINES, getMetricValue, getCreatureHealthInfo,
   evaluateCreatureState, getCreatureStates, bumpDailyStreak,
-  getAllTopics, getAquarium, saveAquarium, STORAGE_KEYS,
+  getAllTopics, getProgress, getMasteryPercent, isTopicCompleted, getAquarium, saveAquarium, STORAGE_KEYS,
+  requestLegacyChatReply, requestLegacyDetectorEvaluation, detectorFeedbackText,
 } = mod;
 
 const now = Date.now();
@@ -112,6 +118,80 @@ const pass = (name, cond, extra = '') => {
   if (cond) console.log(`PASS ${name}${extra}`);
   else { fails.push(name); console.log(`FAIL ${name} ${extra}`); }
 };
+
+const detectorTopic = topicOf('Matematik');
+setRaw(STORAGE_KEYS.progress, {
+  [detectorTopic.id]: { total: 10, correct: 10, detectorScore: 35 },
+});
+pass('latest detector score overrides historical quiz accuracy', getMasteryPercent(detectorTopic.id) === 35);
+pass('detector score below 40 is not completed', !isTopicCompleted(getProgress()[detectorTopic.id]));
+setRaw(STORAGE_KEYS.progress, {
+  [detectorTopic.id]: { total: 10, correct: 0, detectorScore: 55 },
+});
+pass('neutral detector score is displayed as in progress', getMasteryPercent(detectorTopic.id) === 55 && !isTopicCompleted(getProgress()[detectorTopic.id]));
+setRaw(STORAGE_KEYS.progress, {
+  [detectorTopic.id]: { total: 0, correct: 0, detectorScore: 75 },
+});
+pass('correct detector score marks topic completed', getMasteryPercent(detectorTopic.id) === 75 && isTopicCompleted(getProgress()[detectorTopic.id]));
+
+const originalFetch = globalThis.fetch;
+const capturedAiRequests = [];
+globalThis.fetch = async (url, options) => {
+  const body = JSON.parse(options.body);
+  capturedAiRequests.push({ url, body });
+  if (body.mode === 'detector_eval') {
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({
+        score: 55,
+        status: 'neutral',
+        isCorrect: false,
+        misconception: null,
+        similarQuestion: null,
+      }),
+    };
+  }
+  return { ok: true, status: 200, statusText: 'OK', json: async () => ({ hint: 'Canlı AI yanıtı' }) };
+};
+try {
+  const studentReply = await requestLegacyChatReply(
+    'student',
+    'Merhaba',
+    { topicId: detectorTopic.id },
+    [],
+    20,
+  );
+  const teacherReply = await requestLegacyChatReply('teacher', 'Türev nedir?', {}, []);
+  const detectorReply = await requestLegacyDetectorEvaluation({
+    topicId: detectorTopic.id,
+    topicName: detectorTopic.name,
+    subject: detectorTopic.subject,
+    level: detectorTopic.level,
+    questionContext: '',
+    studentAnswer: 'Değişim oranı.',
+  });
+  pass('legacy Lemmy chat calls the API in feynman_student mode', studentReply === 'Canlı AI yanıtı' && capturedAiRequests[0].url === '/api/debug-thinking' && capturedAiRequests[0].body.mode === 'feynman_student' && capturedAiRequests[0].body.feynmanPreScore.score === 20);
+  pass('legacy Archie chat calls the API in socratic_tutor mode', teacherReply === 'Canlı AI yanıtı' && capturedAiRequests[1].body.mode === 'socratic_tutor');
+  pass('legacy detector sends topic and answer to detector_eval', detectorReply.score === 55 && capturedAiRequests[2].body.mode === 'detector_eval' && capturedAiRequests[2].body.studentAnswer === 'Değişim oranı.');
+  const recommendations = detectorFeedbackText('ayt-turev', {
+    score: 35,
+    status: 'missing',
+    isCorrect: false,
+    misconception: null,
+    similarQuestion: {
+      question: 'Yeni bir türev sorusu',
+      options: ['A', 'B', 'C', 'D'],
+      correctIndex: 1,
+      explanation: 'Açıklama',
+      socraticHint: 'İpucu',
+    },
+  });
+  pass('legacy detector feedback includes bank and generated practice questions', recommendations.includes('Soru bankası:') && recommendations.includes('Yeni bir türev sorusu'));
+} finally {
+  globalThis.fetch = originalFetch;
+}
 
 // 2) Senaryolar: her canlının ihtiyacını karşılayan veriyi tohumla → HEALTHY beklenir.
 const scenarios = {

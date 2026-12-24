@@ -111,7 +111,12 @@ export async function requestDetectorEvaluation(
     body: JSON.stringify({ ...input, mode: 'detector_eval' }),
   });
   if (!response.ok) {
-    throw new Error(`Detector evaluation failed with HTTP ${response.status}.`);
+    const details = await response.json().catch(() => null) as
+      | { error?: unknown; code?: unknown }
+      | null;
+    const code = typeof details?.code === 'string' ? details.code : `HTTP_${response.status}`;
+    const message = typeof details?.error === 'string' ? details.error : response.statusText;
+    throw new Error(`${code}: ${message || 'Detector evaluation failed.'}`);
   }
   return parseEvaluation(await response.json());
 }

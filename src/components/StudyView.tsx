@@ -81,6 +81,7 @@ interface DetectorFeedbackState {
   questionIndex: number;
   pending: boolean;
   error?: boolean;
+  errorMessage?: string;
   evaluation?: DetectorEvaluation;
   recommendations?: RemedialQuestion[];
 }
@@ -844,8 +845,9 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
       setRefreshKey((value) => value + 1);
     }).catch((error: unknown) => {
       console.error('Detector evaluation failed:', error);
+      const errorMessage = error instanceof Error ? error.message : String(error);
       setDetectorFeedback((current) => current?.requestKey === requestKey
-        ? { ...current, pending: false, error: true }
+        ? { ...current, pending: false, error: true, errorMessage }
         : current);
     });
 
@@ -1619,7 +1621,7 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
         )}
         {feedback.error && (
         <p style={{ color: '#92400e', fontSize: '12px' }}>
-            Doğruluk değerlendirmesi alınamadı; mevcut soru puanlaması korundu.
+            Doğruluk değerlendirmesi alınamadı; mevcut soru puanlaması korundu. {feedback.errorMessage}
           </p>
         )}
         {feedback.evaluation && (

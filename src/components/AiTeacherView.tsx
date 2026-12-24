@@ -61,6 +61,7 @@ interface ChatMessage {
   detectorStatus?: DetectorStatus;
   detectorMisconception?: string | null;
   detectorError?: boolean;
+  detectorErrorMessage?: string;
   detectorRecommendations?: RemedialQuestion[];
 }
 
@@ -282,6 +283,7 @@ export function AiTeacherView(): ReactElement {
     const query = (textToSend ?? input).trim();
     if (!query || isLoading) return;
     setVoiceNotice(null);
+    const forceRemoteAi = import.meta.env.DEV;
 
     const activeTopicLabel = telemetry.subtopicTitle
       ? `${telemetry.topicTitle} (${telemetry.subtopicTitle})`
@@ -355,16 +357,27 @@ export function AiTeacherView(): ReactElement {
         )));
       }).catch((error: unknown) => {
         console.error('Detector evaluation failed:', error);
+        const detectorErrorMessage = error instanceof Error ? error.message : String(error);
         setMessages((prev) => prev.map((message) => (
           message.id === userMsg.id
-            ? { ...message, detectorPending: false, detectorError: true }
+            ? {
+                ...message,
+                detectorPending: false,
+                detectorError: true,
+                detectorErrorMessage,
+              }
             : message
         )));
       });
     }
 
     // 2. Zero-Cost First Check: If Feynman explanation is brief (< 45 score), respond locally in 0ms!
-    if (teacherMode === 'feynman_student' && feynmanBreakdown && feynmanBreakdown.score < 45) {
+    if (
+      !forceRemoteAi &&
+      teacherMode === 'feynman_student' &&
+      feynmanBreakdown &&
+      feynmanBreakdown.score < 45
+    ) {
       const localReply = feynmanBreakdown.localCoachFeedback;
       const archieMsg: ChatMessage = {
         id: nextMsgId(),
@@ -386,7 +399,7 @@ export function AiTeacherView(): ReactElement {
       telemetry.subtopicTitle,
       query,
     ]);
-    const cachedReply = await getCachedAiResponse(cacheKey, query);
+    const cachedReply = forceRemoteAi ? null : await getCachedAiResponse(cacheKey, query);
     if (cachedReply) {
       const archieMsg: ChatMessage = {
         id: nextMsgId(),
@@ -401,7 +414,7 @@ export function AiTeacherView(): ReactElement {
     }
 
     // 3b. Semantic cache: fuzzy-match similar past questions ($0 cost)
-    const semanticReply = findSemanticCacheHit(query);
+    const semanticReply = forceRemoteAi ? null : findSemanticCacheHit(query);
     if (semanticReply) {
       const archieMsg: ChatMessage = {
         id: nextMsgId(),
@@ -419,15 +432,12 @@ export function AiTeacherView(): ReactElement {
     if (!consumeAiEnergy(1)) {
       setAiEnergy(getAiEnergy());
       const zeroEnergyReply =
-        teacherMode === 'feynman_student' && feynmanBreakdown
-          ? `${feynmanBreakdown.localCoachFeedback} (Not: Günlük AI enerjin doldu; Pomodoro tamamlayarak +5⚡ veya SM-2 tekrarı yaparak +3⚡ enerji kazanabilirsin!)`
-          : `Günlük derin AI enerjin (0/${energyCap}⚡) tamamlandı! Planlayıcıda 1 Pomodoro bitirerek (+5⚡) veya Çalışma ekranında SM-2 tekrarı yaparak (+3⚡) enerjini anında doldurabilirsin. Şimdi ${activeTopicLabel} konusunda bu soruyu çözmek için hangi temel formülü veya tanımı kullanırdın?`;
+        `Günlük AI enerjin doldu (0/${energyCap}⚡). API çağrısı yapılmadı; Pomodoro tamamlayarak (+5⚡) veya SM-2 tekrarı yaparak (+3⚡) enerji kazanabilirsin.`;
       const archieMsg: ChatMessage = {
         id: nextMsgId(),
         sender: 'archie',
         text: zeroEnergyReply,
         timestamp: formatCurrentTime(),
-        cached: true,
       };
       setMessages((prev) => [...prev, archieMsg]);
       speakTurkish(zeroEnergyReply);
@@ -459,18 +469,24 @@ export function AiTeacherView(): ReactElement {
       });
 
       if (!res.ok) {
-        throw new Error('API yanıt vermedi');
+        const details = (await res.json().catch(() => null)) as
+          | { error?: unknown; code?: unknown }
+          | null;
+        const code = typeof details?.code === 'string' ? details.code : `HTTP_${res.status}`;
+        const message = typeof details?.error === 'string' ? details.error : res.statusText;
+        throw new Error(`${code}: ${message || 'AI API request failed.'}`);
       }
 
       const data = (await res.json()) as { hint?: string; cached?: boolean };
-      const reply =
-        data.hint ||
-        (feynmanBreakdown
-          ? feynmanBreakdown.localCoachFeedback
-          : 'Sence bu durumda temel değişkenleri birbirine bağlayan ilke ne olabilir?');
+      if (typeof data.hint !== 'string' || !data.hint.trim()) {
+        throw new Error('EMPTY_AI_RESPONSE: AI API returned no hint.');
+      }
+      const reply = data.hint;
 
-      setCachedAiResponse(cacheKey, reply);
-      addToSemanticCache(query, reply);
+      if (!forceRemoteAi) {
+        setCachedAiResponse(cacheKey, reply);
+        addToSemanticCache(query, reply);
+      }
 
       const archieMsg: ChatMessage = {
         id: nextMsgId(),
@@ -482,20 +498,19 @@ export function AiTeacherView(): ReactElement {
 
       setMessages((prev) => [...prev, archieMsg]);
       speakTurkish(reply);
-    } catch {
-      const fallbackReply =
-        feynmanBreakdown?.localCoachFeedback ||
-        `${activeTopicLabel} konusunda temel mantık zincirini adım adım kuralım: Elimizdeki verilenleri ve bizden istenen kavramı kendi cümlelerinle nasıl ifade edersin?`;
+    } catch (error) {
+      console.error('[AiTeacherView] /api/debug-thinking request failed:', error);
+      const reason = error instanceof Error ? error.message : String(error);
+      const failureMessage = `AI yanıtı alınamadı: ${reason}`;
       setMessages((prev) => [
         ...prev,
         {
           id: nextMsgId(),
           sender: 'archie',
-          text: fallbackReply,
+          text: failureMessage,
           timestamp: formatCurrentTime(),
         },
       ]);
-      speakTurkish(fallbackReply);
     } finally {
       setIsLoading(false);
     }
@@ -980,7 +995,7 @@ export function AiTeacherView(): ReactElement {
                 )}
                 {msg.detectorError && (
                   <span style={{ fontSize: '11px', color: '#92400e' }}>
-                    Doğruluk değerlendirmesi alınamadı; anlatım berraklığı puanın değişmedi.
+                    Doğruluk değerlendirmesi alınamadı: {msg.detectorErrorMessage}
                   </span>
                 )}
                 {typeof msg.oystersEarned === 'number' && msg.oystersEarned > 0 && (

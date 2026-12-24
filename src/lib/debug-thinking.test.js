@@ -1,10 +1,11 @@
 /* global process, Response */
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import handler from '../../api/debug-thinking.js';
+import handler, { handleAiRequest } from '../../api/debug-thinking.js';
 
 const originalFetch = globalThis.fetch;
 const originalApiKey = process.env.GROQ_API_KEY;
+const originalProviderOrder = process.env.AI_PROVIDER_ORDER;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -12,6 +13,11 @@ afterEach(() => {
     delete process.env.GROQ_API_KEY;
   } else {
     process.env.GROQ_API_KEY = originalApiKey;
+  }
+  if (originalProviderOrder === undefined) {
+    delete process.env.AI_PROVIDER_ORDER;
+  } else {
+    process.env.AI_PROVIDER_ORDER = originalProviderOrder;
   }
 });
 
@@ -75,6 +81,37 @@ function detectorBody(studentAnswer = 'Değişim oranıdır.') {
   };
 }
 
+test('development cache bypass sends identical detector requests to Groq each time', async () => {
+  process.env.GROQ_API_KEY = 'test-only-key';
+  process.env.AI_PROVIDER_ORDER = 'groq';
+  let groqCalls = 0;
+  globalThis.fetch = async (url) => {
+    if (url.includes('/rpc/')) return Response.json(true);
+    if (url.includes('/chat/completions')) {
+      groqCalls += 1;
+      return Response.json({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              score: 45,
+              status: 'neutral',
+              isCorrect: false,
+              misconception: null,
+              similarQuestion: null,
+            }),
+          },
+        }],
+      });
+    }
+    return Response.json(true);
+  };
+
+  await handleAiRequest(detectorBody(), undefined, { bypassCache: true, devMode: true });
+  await handleAiRequest(detectorBody(), undefined, { bypassCache: true, devMode: true });
+
+  assert.equal(groqCalls, 2);
+});
+
 test('detector request uses a static system prompt and bounded low-temperature Groq call', async () => {
   process.env.GROQ_API_KEY = 'test-only-key';
   const requests = [];
@@ -120,7 +157,10 @@ test('detector request uses a static system prompt and bounded low-temperature G
   assert.equal(context.studentAnswer, 'Değişim oranıdır.');
   assert.equal(context.expectedAnswer, 'Teğet doğrusunun eğimi');
   assert.equal(requests[0].temperature, 0.1);
-  assert.equal(requests[0].max_tokens, 350);
+  assert.equal(requests[0].max_completion_tokens, 350);
+  assert.equal(requests[0].max_tokens, undefined);
+  assert.equal(requests[0].reasoning_effort, 'low');
+  assert.equal(requests[0].include_reasoning, false);
   assert.equal(second.statusCode, 200);
 });
 
@@ -164,4 +204,22 @@ test('detector rejects invalid JSON rather than returning an unvalidated fallbac
 
   assert.equal(response.statusCode, 502);
   assert.equal(response.payload.code, 'DETECTOR_INVALID_RESPONSE');
+});
+
+test('empty Groq completion is surfaced as an explicit provider error', async () => {
+  process.env.GROQ_API_KEY = 'test-only-key';
+  process.env.AI_PROVIDER_ORDER = 'groq';
+  globalThis.fetch = async () => Response.json({
+    choices: [{ message: { content: '' } }],
+  });
+
+  const response = await invokeHandler({
+    mode: 'socratic_tutor',
+    message: 'Merhaba',
+    telemetry: {},
+    history: [],
+  });
+
+  assert.equal(response.statusCode, 502);
+  assert.equal(response.payload.code, 'EMPTY_HINT');
 });

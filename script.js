@@ -340,6 +340,8 @@ function syncNightBoardCanvases() {
     if ((box.dataset.wbTheme || 'default') !== 'default') return;
     // Tema başlığı/zemin/kalem seçimi applyWhiteboardTheme ile tazelenir
     applyWhiteboardTheme(box, 'default');
+    // AI çizimlerinin mürekkebi zemine göre seçilir; yeni zeminle yeniden çiz.
+    box.querySelector('canvas.whiteboard')?.__wbResize?.();
   });
 }
 
@@ -365,6 +367,13 @@ let AppState = {
   activePage: 'dashboard',
   selectedAvatar: readStorage(STORAGE_KEYS.avatar, '👤'),
   streak: readStorage(STORAGE_KEYS.streak, 0),
+};
+
+let teacherLessonDuration = 300;
+let studentLessonDuration = 300;
+const legacyLessonSessions = {
+  teacher: { seconds: 300, interval: null, finished: false, transcript: [] },
+  student: { seconds: 300, interval: null, finished: false, transcript: [] },
 };
 
 function getRewardState() {
@@ -443,9 +452,16 @@ function saveProgress(progress) {
   writeStorage(STORAGE_KEYS.progress, progress);
 }
 
+function isTopicCompleted(entry) {
+  if (!entry) return false;
+  if (typeof entry.detectorScore === 'number') return entry.detectorScore >= 70;
+  return entry.total > 0;
+}
+
 function getMasteryPercent(topicId) {
   const progress = getProgress();
   const entry = progress[topicId];
+  if (typeof entry?.detectorScore === 'number') return entry.detectorScore;
   if (!entry || entry.total === 0) return 0;
   const rawAccuracy = (entry.correct / entry.total) * 100;
   return Math.round(rawAccuracy);
@@ -1024,12 +1040,14 @@ function renderDashboard() {
   applyRewardState();
   const progress = getProgress();
   const allTopics = getAllTopics();
-  const completedCount = Object.values(progress).filter((p) => p.total > 0).length;
+  const completedCount = Object.values(progress).filter(isTopicCompleted).length;
   const totalCount = allTopics.length;
   const pct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
   const weakCount = allTopics.filter((t) => {
     const p = progress[t.id];
-    return p && p.total > 0 && (p.correct / p.total) < 0.5;
+    return typeof p?.detectorScore === 'number'
+      ? p.detectorScore < 40
+      : p && p.total > 0 && (p.correct / p.total) < 0.5;
   }).length;
 
   if ($('dashUserName')) $('dashUserName').textContent = AppState.currentUser;
@@ -1571,7 +1589,7 @@ function askTeacherAboutRecord(recordId) {
     if ($('teacherSelection')) $('teacherSelection').style.display = 'none';
     if ($('teacherChat')) $('teacherChat').style.display = '';
     initTeacherChat();
-    addTutorMessage(msg);
+    submitChatMessage('teacher', msg);
   } catch (err) {
     console.error('[öğretmen] mesaj gönderilemedi:', err);
     showToast('Öğretmen sayfası açılamadı');
@@ -1968,7 +1986,7 @@ function renderTopicDropdown() {
         const subtopicId = `${mainTopic.id}-sub-${idx}`;
         const progress = getProgress();
         const entry = progress[subtopicId];
-        const isDone = entry && entry.total > 0;
+        const isDone = isTopicCompleted(entry);
         const percent = getMasteryPercent(subtopicId);
         const div = document.createElement('div');
         div.className = 'selector-option' + (isDone ? ' active' : '');
@@ -2009,7 +2027,7 @@ function renderTopicDropdown() {
   topics.forEach((topic) => {
     const progress = getProgress();
     const entry = progress[topic.id];
-    const isDone = entry && entry.total > 0;
+    const isDone = isTopicCompleted(entry);
     const percent = getMasteryPercent(topic.id);
     const subtopicCount = topic.subtopics ? topic.subtopics.length : 0;
     const div = document.createElement('div');
@@ -2059,24 +2077,26 @@ function renderRoadmap() {
 
 function rmTopicState(topicId, idx, list, progress) {
   const entry = progress[topicId];
-  const isCompleted = entry && entry.total > 0;
+  const hasDetectorScore = typeof entry?.detectorScore === 'number';
+  const isCompleted = isTopicCompleted(entry);
   const percent = getMasteryPercent(topicId);
-  const isWeak = percent > 0 && percent < 40;
+  const isWeak = hasDetectorScore ? percent < 40 : percent > 0 && percent < 40;
   const prev = list.slice(0, idx);
   const hasPrevCompleted = idx === 0 || prev.some((t, i) => {
     const pid = typeof t === 'string' ? `${list._parentId}-sub-${i}` : t.id;
-    return progress[pid]?.total > 0;
+    return isTopicCompleted(progress[pid]);
   });
   let state = 'locked';
   if (isCompleted) state = 'done';
+  else if (hasDetectorScore) state = 'active';
   else if (hasPrevCompleted) state = 'active';
-  return { state, percent, isWeak, isCompleted };
+  return { state, percent, isWeak, isCompleted, isMissing: hasDetectorScore && percent < 40, hasDetectorScore };
 }
 
 function rmCardHtml(opts) {
-  const { idAttr, idVal, icon, name, state, percent, footLeft, footRight, dot } = opts;
-  const pill = state === 'done' ? 'Tamamlandı' : state === 'active' ? 'Devam Ediyor' : 'Kilitli 🔒';
-  const bar = state === 'locked' ? 0 : Math.max(percent, state === 'done' ? 100 : percent);
+  const { idAttr, idVal, icon, name, state, percent, footLeft, footRight, dot, isMissing, hasDetectorScore } = opts;
+  const pill = state === 'done' ? 'Tamamlandı' : isMissing ? 'Eksik / Yanlış' : state === 'active' ? 'Devam Ediyor' : 'Kilitli 🔒';
+  const bar = state === 'locked' ? 0 : hasDetectorScore ? percent : Math.max(percent, state === 'done' ? 100 : percent);
   return `
     <button class="rm-card ${state}" ${idAttr}="${idVal}" title="${name}">
       <div class="rm-card-top">
@@ -2134,7 +2154,7 @@ function renderMainTopicRoadmap(roadmapEl, subject, topics, progress, allTopics)
       if (pair[0]) {
         const sub = pair[0].subtopics ? pair[0].subtopics.length : 0;
         const dot = left.isWeak ? '<b class="rm-dot-sm wrong">✕</b>' : left.state === 'done' ? '<b class="rm-dot-sm done">●</b>' : '<b class="rm-dot-sm missing">●</b>';
-        html += rmCardHtml({ idAttr: 'data-topic', idVal: pair[0].id, icon: pair[0].icon || '📚', name: pair[0].name, state: left.state, percent: left.percent, footLeft: `Test Bankası • ${sub} alt konu`, footRight: left.state === 'done' ? `${left.percent}/100` : `${sub > 0 ? '1/' + sub : left.percent + '/100'}`, dot });
+        html += rmCardHtml({ idAttr: 'data-topic', idVal: pair[0].id, icon: pair[0].icon || '📚', name: pair[0].name, state: left.state, percent: left.percent, footLeft: `Test Bankası • ${sub} alt konu`, footRight: left.hasDetectorScore || left.state === 'done' ? `${left.percent}/100` : `${sub > 0 ? '1/' + sub : left.percent + '/100'}`, dot, isMissing: left.isMissing, hasDetectorScore: left.hasDetectorScore });
       }
       html += '</div>';
       html += `<div class="rm-spine">${rmSpineDot(spineState)}</div>`;
@@ -2142,7 +2162,7 @@ function renderMainTopicRoadmap(roadmapEl, subject, topics, progress, allTopics)
       if (pair[1]) {
         const sub = pair[1].subtopics ? pair[1].subtopics.length : 0;
         const dot = right.isWeak ? '<b class="rm-dot-sm wrong">✕</b>' : right.state === 'done' ? '<b class="rm-dot-sm done">●</b>' : '<b class="rm-dot-sm missing">●</b>';
-        html += rmCardHtml({ idAttr: 'data-topic', idVal: pair[1].id, icon: pair[1].icon || '📚', name: pair[1].name, state: right.state, percent: right.percent, footLeft: `Test Bankası • ${sub} alt konu`, footRight: right.state === 'done' ? `${right.percent}/100` : `${sub > 0 ? '1/' + sub : right.percent + '/100'}`, dot });
+        html += rmCardHtml({ idAttr: 'data-topic', idVal: pair[1].id, icon: pair[1].icon || '📚', name: pair[1].name, state: right.state, percent: right.percent, footLeft: `Test Bankası • ${sub} alt konu`, footRight: right.hasDetectorScore || right.state === 'done' ? `${right.percent}/100` : `${sub > 0 ? '1/' + sub : right.percent + '/100'}`, dot, isMissing: right.isMissing, hasDetectorScore: right.hasDetectorScore });
       }
       html += '</div>';
       html += '</div>';
@@ -2201,14 +2221,14 @@ function renderSubtopicRoadmap(roadmapEl, mainTopic, progress, allTopics) {
       html += '<div class="rm-cell">';
       {
         const dot = leftSt.isWeak ? '<b class="rm-dot-sm wrong">✕</b>' : leftSt.state === 'done' ? '<b class="rm-dot-sm done">●</b>' : '<b class="rm-dot-sm missing">●</b>';
-        html += rmCardHtml({ idAttr: 'data-subtopic', idVal: `${mainTopic.id}-sub-${pair[0][1]}`, icon: '📝', name: pair[0][0], state: leftSt.state, percent: leftSt.percent, footLeft: 'Test Bankası', footRight: leftSt.state === 'done' ? `${leftSt.percent}/100` : '0/100', dot });
+        html += rmCardHtml({ idAttr: 'data-subtopic', idVal: `${mainTopic.id}-sub-${pair[0][1]}`, icon: '📝', name: pair[0][0], state: leftSt.state, percent: leftSt.percent, footLeft: 'Test Bankası', footRight: leftSt.hasDetectorScore || leftSt.state === 'done' ? `${leftSt.percent}/100` : '0/100', dot, isMissing: leftSt.isMissing, hasDetectorScore: leftSt.hasDetectorScore });
       }
       html += '</div>';
       html += `<div class="rm-spine">${rmSpineDot(spineState)}</div>`;
       html += '<div class="rm-cell">';
       if (pair[1]) {
         const dot = rightSt.isWeak ? '<b class="rm-dot-sm wrong">✕</b>' : rightSt.state === 'done' ? '<b class="rm-dot-sm done">●</b>' : '<b class="rm-dot-sm missing">●</b>';
-        html += rmCardHtml({ idAttr: 'data-subtopic', idVal: `${mainTopic.id}-sub-${pair[1][1]}`, icon: '📝', name: pair[1][0], state: rightSt.state, percent: rightSt.percent, footLeft: 'Test Bankası', footRight: rightSt.state === 'done' ? `${rightSt.percent}/100` : '0/100', dot });
+        html += rmCardHtml({ idAttr: 'data-subtopic', idVal: `${mainTopic.id}-sub-${pair[1][1]}`, icon: '📝', name: pair[1][0], state: rightSt.state, percent: rightSt.hasDetectorScore || rightSt.state === 'done' ? `${rightSt.percent}/100` : '0/100', dot, isMissing: rightSt.isMissing, hasDetectorScore: rightSt.hasDetectorScore });
       }
       html += '</div>';
       html += '</div>';
@@ -2332,7 +2352,7 @@ function openTopicModal(topic) {
 
   const progress = getProgress();
   const entry = progress[topic.id];
-  const isDone = entry && entry.total > 0;
+  const isDone = isTopicCompleted(entry);
   const percent = getMasteryPercent(topic.id);
 
   const isSubtopic = topic.isSubtopic === true;
@@ -2343,7 +2363,7 @@ function openTopicModal(topic) {
     <div class="modal-icon">${topic.icon}</div>
     <h2>${topic.name}${isSubtopic ? ` <span style="font-size:12px;color:var(--text-light);font-weight:400;">(${topic.parentTopic})</span>` : ''}</h2>
     <p class="modal-sub">${topic.subject} • ${topic.level.toUpperCase()}${isSubtopic ? ' • Alt Konu' : ''}</p>
-    ${percent > 0 ? `
+    ${percent > 0 || typeof entry?.detectorScore === 'number' ? `
       <p style="margin-bottom:16px;color:var(--green);font-weight:800;">
         Ustalık: %${percent} (${getMasteryLabel(percent)})
       </p>
@@ -2368,7 +2388,7 @@ function openTopicModal(topic) {
   completeBtn.classList.toggle('done', isDone);
   completeBtn.disabled = isDone;
   completeBtn.onclick = () => {
-    if (!entry || entry.total === 0) {
+    if (!isTopicCompleted(entry)) {
       const newProgress = getProgress();
       newProgress[topic.id] = { total: 1, correct: 1 };
       saveProgress(newProgress);
@@ -2457,7 +2477,124 @@ const FALLBACK_QUESTIONS = [
 ];
 
 function getQuestionsForTopic(topicId) {
-  return QUESTION_BANK[topicId] || FALLBACK_QUESTIONS;
+  const staticQuestions = (QUESTION_BANK[topicId] || FALLBACK_QUESTIONS).map((question, index) => ({
+    ...question,
+    __id: wrongKey(topicId, question.prompt),
+    source: 'ready',
+  }));
+  return rankHybridStaticQuestions(topicId, staticQuestions, []);
+}
+
+function rankHybridStaticQuestions(topicId, questions, weakSubtopics) {
+  const wrongBook = readStorage(STORAGE_KEYS.wrongBook, []);
+  const weakText = (weakSubtopics || []).join(' ').toLocaleLowerCase('tr-TR');
+  return questions
+    .map((question, index) => {
+      const key = wrongKey(topicId, question.prompt);
+      const wrongEntry = wrongBook.find((item) =>
+        item?.q === question.prompt ||
+        item?.q?.includes(question.prompt?.slice(0, 20))
+      );
+      const promptText = String(question.prompt || '').toLocaleLowerCase('tr-TR');
+      let rank = wrongEntry ? 300 + Math.min(100, wrongEntry.misses || 1) : 100;
+      if (weakText && weakText.split(/[\s,/]+/).some((token) =>
+        token.length > 3 && promptText.includes(token)
+      )) rank += 80;
+      return { question: { ...question, __id: key, source: 'ready' }, rank, index };
+    })
+    .sort((a, b) => b.rank - a.rank || a.index - b.index)
+    .map((entry) => entry.question);
+}
+
+// Yalnızca bu konuya (veya alt başlıksa ana konusuna) ait hazır sorular.
+function getTopicBankQuestions(topicId, weakSubtopics = []) {
+  const parentId = /^(.+)-sub-\d+$/.exec(topicId)?.[1];
+  const pool = QUESTION_BANK[topicId] || QUESTION_BANK[parentId] || [];
+  return rankHybridStaticQuestions(topicId, pool, weakSubtopics);
+}
+
+// AI'ya ulaşılamazsa kullanılan yedek: aynı dersin soruları, o da yoksa genel sorular.
+function getBackupQuestions(topicId, weakSubtopics = []) {
+  const { subject } = legacyTopicMetadata(topicId);
+  const topics = getAllTopics();
+  const sameSubject = Object.keys(QUESTION_BANK)
+    .filter((key) => topics.find((topic) => topic.id === key)?.subject === subject)
+    .flatMap((key) => QUESTION_BANK[key]);
+  return rankHybridStaticQuestions(
+    topicId,
+    sameSubject.length > 0 ? sameSubject : FALLBACK_QUESTIONS,
+    weakSubtopics,
+  );
+}
+
+async function requestHybridExamQuestions({ topicId, topicName, subject, level, weakSubtopics, count }) {
+  const response = await fetch('/api/debug-thinking', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAiAuthorizationHeaders(),
+    },
+    body: JSON.stringify({
+      mode: 'exam_questions',
+      topicId,
+      topicName,
+      subject,
+      level,
+      weakSubtopics,
+      count,
+    }),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const code = typeof data?.code === 'string' ? data.code : `HTTP_${response.status}`;
+    throw new Error(`${code}: ${data?.error || response.statusText || 'AI soru üretimi başarısız.'}`);
+  }
+  return Array.isArray(data?.questions) ? data.questions : [];
+}
+
+async function buildHybridExamQuestions(topicId, weakSubtopics = [], targetCount = 5) {
+  const metadata = legacyTopicMetadata(topicId);
+  const questions = getTopicBankQuestions(topicId, weakSubtopics).slice(0, targetCount);
+  const seen = new Set(questions.map((question) => question.prompt));
+  const addUnseen = (items) => items.forEach((question) => {
+    if (questions.length >= targetCount || seen.has(question.prompt)) return;
+    seen.add(question.prompt);
+    questions.push(question);
+  });
+
+  if (questions.length < targetCount) {
+    try {
+      const aiQuestions = await requestHybridExamQuestions({
+        topicId,
+        topicName: metadata.name || metadata.subtopicTitle || topicId,
+        subject: metadata.subject || 'Genel',
+        level: metadata.level || AppState.activeLevel || 'TYT',
+        weakSubtopics,
+        count: targetCount - questions.length,
+      });
+      addUnseen(aiQuestions.map((question) => ({
+        prompt: formatLegacyLatexText(question?.prompt || question?.question).slice(0, 400),
+        options: Array.isArray(question?.options)
+          ? question.options.slice(0, 5).map((option) => formatLegacyLatexText(option).slice(0, 150))
+          : [],
+        answer: question?.answerIndex ?? question?.correctIndex,
+        explanation: formatLegacyLatexText(question?.explanation).slice(0, 300),
+        source: 'ai',
+        __id: wrongKey(topicId, String(question?.prompt || question?.question || '')),
+      })).filter((question) =>
+        question.prompt &&
+        question.options.length >= 2 &&
+        Number.isInteger(question.answer) &&
+        question.answer >= 0 &&
+        question.answer < question.options.length
+      ));
+    } catch (error) {
+      console.error('[exam_questions] AI soru bankası tamamlanamadı:', error);
+    }
+  }
+
+  if (questions.length < targetCount) addUnseen(getBackupQuestions(topicId, weakSubtopics));
+  return questions;
 }
 
 let quizState = {
@@ -2466,6 +2603,7 @@ let quizState = {
   correctCount: 0,
   selectedOption: null,
   confidence: null,
+  weakSubtopics: [],
 };
 
 let quizTopicOptions = [];
@@ -2592,14 +2730,19 @@ function initQuizPage() {
   if (jokerBtn) jokerBtn.onclick = useQuizJoker;
 }
 
-function startQuiz(topicId) {
+async function startQuiz(topicId, options = {}) {
+  const targetCount = Number(options.targetCount) || 5;
+  const weakSubtopics = Array.isArray(options.weakSubtopics)
+    ? options.weakSubtopics
+    : [];
   quizState = {
-    questions: getQuestionsForTopic(topicId),
+    questions: [],
     currentIndex: 0,
     correctCount: 0,
     selectedOption: null,
     confidence: null,
     topicId,
+    weakSubtopics,
     debriefItems: [],
   };
 
@@ -2610,11 +2753,24 @@ function startQuiz(topicId) {
 
   const qualityBox = $('qualityBox');
   if (qualityBox) qualityBox.style.display = '';
+  if ($('quizQuestion')) $('quizQuestion').textContent = 'Hazır ve özel sorular hazırlanıyor...';
 
+  if ($('quizQuestionSource')) $('quizQuestionSource').textContent = '';
+  if ($('quizOptions')) $('quizOptions').innerHTML = '';
+  if ($('quizFeedback')) $('quizFeedback').textContent = '';
+  if ($('quizConfidence')) $('quizConfidence').style.display = 'none';
+
+  // Sorular beklenirken öğrenci çıkar veya başka konu açarsa geç gelen yanıt yok sayılır.
+  const startedQuiz = quizState;
+  const questions = await buildHybridExamQuestions(topicId, weakSubtopics, targetCount);
+  if (quizState !== startedQuiz) return;
+  quizState.questions = questions;
   renderQuizQuestion();
 }
 
 function quitQuiz() {
+  // Yeni nesne: hâlâ beklenen soru isteği (startQuiz) bu sınavı artık güncellemez.
+  quizState = { ...quizState };
   if ($('quizSetup')) $('quizSetup').style.display = '';
   if ($('quizActive')) $('quizActive').style.display = 'none';
   if ($('quizResult')) $('quizResult').style.display = 'none';
@@ -2624,6 +2780,12 @@ function renderQuizQuestion() {
   const question = quizState.questions[quizState.currentIndex];
   if (!question) return;
 
+  const sourceEl = $('quizQuestionSource');
+  if (sourceEl) {
+    const aiSource = question.source === 'ai';
+    sourceEl.textContent = aiSource ? 'AI Özel Soru' : 'Hazır Soru';
+    sourceEl.className = `quiz-question-source${aiSource ? ' ai' : ''}`;
+  }
   if ($('quizQuestion')) $('quizQuestion').textContent = question.prompt;
   if ($('quizProgressText')) $('quizProgressText').textContent = `${quizState.currentIndex + 1} / ${quizState.questions.length}`;
   const progressFill = $('quizProgressBar');
@@ -2722,6 +2884,7 @@ function selectOption(index) {
   }
 
   updateQuizNextButton();
+  assessLegacyQuizAnswer(question, index);
 }
 
 function selectConfidence(level) {
@@ -3180,7 +3343,6 @@ function renderPlannerPage() {
     initPlannerForm,
     initPhraseInput,
     initPomodoro,
-    initTutorPanel,
     initPlannerViews,
     renderPlannerKanban,
     initPlannerCalendar,
@@ -4135,86 +4297,6 @@ function setTimerMode(mode, onStart) {
   if (typeof onStart === 'function') onStart();
 }
 
-// ===== AI Tutor Panel =====
-function initTutorPanel() {
-  const openBtn = $('tutorOpenBtn');
-  const closeBtn = $('tutorCloseBtn');
-  const panel = $('tutorPanel');
-  if (!openBtn || !closeBtn || !panel) return;
-
-  openBtn.onclick = () => {
-    panel.style.display = 'flex';
-  };
-
-  closeBtn.onclick = () => {
-    panel.style.display = 'none';
-  };
-
-  // Tutor suggestion chips
-  document.querySelectorAll('.tutor-suggest').forEach((chip) => {
-    chip.onclick = () => {
-      const txt = chip.dataset.txt;
-      const input = $('tutorInput');
-      if (input) {
-        input.value = txt;
-        input.focus();
-      }
-    };
-  });
-
-  const tutorForm = $('tutorForm');
-  if (tutorForm) {
-    tutorForm.onsubmit = (e) => {
-      e.preventDefault();
-      const input = $('tutorInput');
-      const msg = input.value.trim();
-      if (!msg) return;
-      input.value = '';
-      addTutorMessage(msg);
-    };
-  }
-}
-
-function addTutorMessage(msg) {
-  const messages = $('tutorMessages');
-  if (!messages) return;
-
-  const userMsg = document.createElement('div');
-  userMsg.className = 'chat-msg user';
-  userMsg.textContent = msg;
-  messages.appendChild(userMsg);
-
-  // Simulated AI response
-  const aiMsg = document.createElement('div');
-  aiMsg.className = 'chat-msg ai';
-  aiMsg.textContent = generateTutorResponse(msg);
-  messages.appendChild(aiMsg);
-
-  messages.scrollTop = messages.scrollHeight;
-}
-
-function generateTutorResponse(msg) {
-  const lower = msg.toLowerCase();
-  if (lower.includes('türev') || lower.includes('turev')) {
-    return '📈 Türev: Bir fonksiyonun anlık değişim hızıdır. f(x) = xⁿ ise f\'(x) = n·xⁿ⁻¹. Örnek: f(x) = x³ → f\'(x) = 3x². Başka soruların varsa devam edelim!';
-  }
-  if (lower.includes('integral')) {
-    return '📐 İntegral: Türevin tersidir. ∫xⁿ dx = xⁿ⁺¹/(n+1) + C. Alan hesaplamada kullanılır. Hangisinden devam edelim?';
-  }
-  if (lower.includes('plan')) {
-    return '📅 Harika bir plan önerisi: 1) 25 dk pomodoro ile konu çalış 2) 5 dk mola 3) 10 soru çöz 4) Tekrar. Bunu planlayıcıya ekleyebilirsin!';
-  }
-  if (lower.includes('denklem')) {
-    return '🧮 Denklem çözelim! ax² + bx + c = 0 formundaki ikinci derece denklemler için x = (-b ± √(b²-4ac))/2a formülünü kullan. Örnek bir denklem ver, birlikte çözelim!';
-  }
-  if (lower.includes('motivasyon') || lower.includes('motiv')) {
-    return '💪 Sen çok güçlüsün! Her gün attığın küçük adımlar seni hedefine taşıyor. Bugün de devam et, başaracaksın!';
-  }
-  if (lower.includes('fotosentez')) {
-    return '🌿 Fotosentez: Bitkilerin güneş ışığı, CO₂ ve su kullanarak glikoz ve O₂ ürettiği süreçtir. 6CO₂ + 6H₂O → C₆H₁₂O₆ + 6O₂. Daha fazla bilgi istersen sor!';
-  }
-  return `🤖 Harika soru! "${msg}" konusunu birlikte çalışalım. Bu konuyla ilgili bir soru sormak istersen devam edebiliriz. Pratik yapmak en iyi öğrenme yöntemidir!`;
-}
 
 // ===== AI Teacher & Student Selection =====
 // NOTE: Bu ekranlar veri kaynağı olarak Yol Haritası ile birebir aynı
@@ -4283,8 +4365,338 @@ function syncSelectionLevelToggle(toggleId, level) {
   });
 }
 
+function initLessonDurationSelection(type) {
+  const grid = $(type === 'teacher' ? 'teacherDurationGrid' : 'studentDurationGrid');
+  if (!grid) return;
+  const cards = grid.querySelectorAll('.duration-card');
+  const durationStage = $(type === 'teacher' ? 'teacherDurationStage' : 'studentDurationStage');
+  const selectionStage = $(type === 'teacher' ? 'teacherSelectionStage' : 'studentSelectionStage');
+  const summary = $(type === 'teacher' ? 'teacherDurationSummary' : 'studentDurationSummary');
+  const label = $(type === 'teacher' ? 'teacherDurationLabel' : 'studentDurationLabel');
+  const changeBtn = $(type === 'teacher' ? 'teacherDurationChange' : 'studentDurationChange');
+  const durationLabels = { 300: '5 dk — Kısa Tekrar', 600: '10 dk — Pekiştirme', 2400: '40 dk — Tam Ders' };
+  const openSelectionStage = (seconds) => {
+    if (durationStage) durationStage.style.display = 'none';
+    if (selectionStage) selectionStage.style.display = '';
+    if (summary) summary.style.display = 'flex';
+    if (label) label.textContent = durationLabels[seconds] || `${Math.round(seconds / 60)} dk`;
+  };
+  const openDurationStage = () => {
+    if (durationStage) durationStage.style.display = '';
+    if (selectionStage) selectionStage.style.display = 'none';
+    if (summary) summary.style.display = 'none';
+  };
+  if (changeBtn) {
+    changeBtn.onclick = openDurationStage;
+  }
+  cards.forEach((card) => {
+    card.classList.toggle(
+      'selected',
+      Number(card.dataset.duration) === (type === 'teacher' ? teacherLessonDuration : studentLessonDuration),
+    );
+    card.onclick = () => {
+      cards.forEach((item) => item.classList.remove('selected'));
+      card.classList.add('selected');
+      const seconds = Number(card.dataset.duration) || 300;
+      if (type === 'teacher') teacherLessonDuration = seconds;
+      else studentLessonDuration = seconds;
+      openSelectionStage(seconds);
+    };
+  });
+}
+
+function formatLegacyLessonTime(seconds) {
+  const safe = Math.max(0, Number(seconds) || 0);
+  const minutes = Math.floor(safe / 60);
+  const remaining = safe % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(remaining).padStart(2, '0')}`;
+}
+
+function startLegacyLessonSession(type) {
+  const session = legacyLessonSessions[type];
+  if (!session) return;
+  if (session.interval) clearInterval(session.interval);
+  session.finished = false;
+  session.transcript = [];
+  session.seconds = type === 'teacher' ? teacherLessonDuration : studentLessonDuration;
+
+  const bar = $(type === 'teacher' ? 'teacherLessonSessionBar' : 'studentLessonSessionBar');
+  const timer = $(type === 'teacher' ? 'teacherLessonTimer' : 'studentLessonTimer');
+  const finish = $(type === 'teacher' ? 'teacherFinishLesson' : 'studentFinishLesson');
+  if (bar) bar.style.display = 'flex';
+  if (timer) timer.textContent = formatLegacyLessonTime(session.seconds);
+  if (finish) {
+    finish.onclick = () => finishLegacyLesson(type);
+  }
+
+  session.interval = setInterval(() => {
+    session.seconds = Math.max(0, session.seconds - 1);
+    if (timer) timer.textContent = formatLegacyLessonTime(session.seconds);
+    if (session.seconds <= 0) finishLegacyLesson(type);
+  }, 1000);
+}
+
+function getLegacySessionTopic(type) {
+  const main = type === 'teacher' ? currentTeacherMainTopic : currentStudentMainTopic;
+  const sub = type === 'teacher' ? currentTeacherSubtopic : currentStudentSubtopic;
+  return {
+    topicId: sub?.id || main?.id || AppState.activeTopic || '',
+    topicName: sub?.name || main?.name || AppState.activeTopicName || 'Genel Konu',
+    subtopicTitle: sub?.name || '',
+  };
+}
+
+async function requestLegacyLessonOverview(type) {
+  const context = getLegacySessionTopic(type);
+  if (!context.topicId) throw new Error('Ders konusu bulunamadı.');
+  const transcript = legacyLessonSessions[type].transcript.join('\n').slice(-12000);
+  if (!transcript.trim()) throw new Error('Özetlenebilecek sohbet bulunamadı.');
+
+  const response = await fetch('/api/debug-thinking', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAiAuthorizationHeaders(),
+    },
+    body: JSON.stringify({
+      mode: 'lesson_overview',
+      topicId: context.topicId,
+      topicName: context.topicName,
+      subtopicTitle: context.subtopicTitle,
+      transcript,
+    }),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const code = typeof data?.code === 'string' ? data.code : `HTTP_${response.status}`;
+    throw new Error(`${code}: ${data?.error || response.statusText || 'Özet alınamadı.'}`);
+  }
+  return data;
+}
+
+function showLegacyLessonOverview(type, overview) {
+  const previous = document.querySelector('.lesson-overview-modal');
+  if (previous) previous.remove();
+  const goodPoints = Array.isArray(overview.goodPoints) ? overview.goodPoints : [];
+  const weakPoints = Array.isArray(overview.weakPoints) ? overview.weakPoints : [];
+  const modal = document.createElement('div');
+  modal.className = 'lesson-overview-modal';
+  if (overview.error) {
+    // Değerlendirme alınamadıysa sahte bir 0 puan gösterme.
+    modal.innerHTML = `
+      <div class="lesson-overview-card" role="dialog" aria-modal="true">
+        <h2>Ders değerlendirilemedi</h2>
+        <p>${escapeLessonHtml(overview.error)}</p>
+        <p>İlerlemen değişmedi.</p>
+        <div class="lesson-overview-actions">
+          <button type="button" class="lesson-overview-close">Kapat</button>
+        </div>
+      </div>`;
+    modal.querySelector('.lesson-overview-close').onclick = () => {
+      modal.remove();
+      resetLegacyLessonAndReturnToSelection(type);
+    };
+    document.body.appendChild(modal);
+    return;
+  }
+  modal.innerHTML = `
+    <div class="lesson-overview-card" role="dialog" aria-modal="true">
+      <h2>Ders Özeti</h2>
+      <div class="lesson-overview-score">${Number(overview.score) || 0}/100</div>
+      <div class="lesson-overview-status">${overview.status || 'Devam Ediyor'}</div>
+      <div class="lesson-overview-section">
+        <strong>İyi anlaşılan noktalar</strong>
+        <ul>${goodPoints.length ? goodPoints.map((item) => `<li>${escapeLessonHtml(item)}</li>`).join('') : '<li>Henüz belirgin bir güçlü nokta bulunamadı.</li>'}</ul>
+      </div>
+      <div class="lesson-overview-section">
+        <strong>Eksik kalan / kavram yanılgısı olan alt başlıklar</strong>
+        <ul>${weakPoints.length ? weakPoints.map((item) => `<li>${escapeLessonHtml(item)}</li>`).join('') : '<li>Belirgin eksik alt başlık bulunamadı.</li>'}</ul>
+      </div>
+      <div class="lesson-overview-actions">
+        <button type="button" class="lesson-overview-close">Kapat</button>
+        <button type="button" class="lesson-overview-exam">Eksik Konulardan Sınav Başlat</button>
+      </div>
+    </div>`;
+  modal.querySelector('.lesson-overview-close').onclick = () => {
+    modal.remove();
+    resetLegacyLessonAndReturnToSelection(type);
+  };
+  modal.querySelector('.lesson-overview-exam').onclick = () => {
+    modal.remove();
+    const context = getLegacySessionTopic(type);
+    resetLegacyLessonAndReturnToSelection(type);
+    startWeakTopicExam(type, weakPoints, context);
+  };
+  document.body.appendChild(modal);
+}
+
+function escapeLessonHtml(value) {
+  const div = document.createElement('div');
+  div.textContent = String(value || '');
+  return div.innerHTML;
+}
+
+function startWeakTopicExam(type, weakPoints, context) {
+  let examTopicId = context?.topicId || '';
+  const weakText = Array.isArray(weakPoints) ? weakPoints.join(' ').toLocaleLowerCase('tr-TR') : '';
+
+  if (weakText && context?.topicId) {
+    const mainTopic = getAllTopics().find((topic) =>
+      context.topicId === topic.id || context.topicId.startsWith(`${topic.id}-sub-`)
+    );
+    if (mainTopic?.subtopics?.length) {
+      const weakIndex = mainTopic.subtopics.findIndex((subtopicName) =>
+        weakText.includes(String(subtopicName).toLocaleLowerCase('tr-TR')),
+      );
+      if (weakIndex >= 0) {
+        examTopicId = `${mainTopic.id}-sub-${weakIndex}`;
+      }
+    }
+  }
+
+  if (!examTopicId) {
+    const fallback = getAllTopics()[0];
+    examTopicId = fallback?.id || '';
+  }
+  if (!examTopicId) return;
+
+  quizSelectedTopicId = examTopicId;
+  showPage('quiz');
+  startQuiz(examTopicId, {
+    targetCount: 5,
+    weakSubtopics: Array.isArray(weakPoints) ? weakPoints : [],
+  });
+  showToast('Eksik konu bağlamıyla sınav başlatıldı.');
+}
+
+function clearLegacyChatCanvas(type) {
+  // Bekleyen yanıt temizlenen sohbete düşmesin.
+  chatRequests[type] += 1;
+  setChatPending(type, false);
+  const messages = $(type === 'teacher' ? 'teacherMessages' : 'studentMessages');
+  if (messages) messages.innerHTML = '';
+
+  const canvas = $(type === 'teacher' ? 'teacherBoard' : 'studentBoard');
+  if (canvas) {
+    if (typeof canvas.__wbClear === 'function') {
+      canvas.__wbClear();
+    } else {
+      const ctx = canvas.getContext('2d');
+      if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+  }
+
+  const input = $(type === 'teacher' ? 'teacherInput' : 'studentInput');
+  if (input) input.value = '';
+
+  const bar = $(type === 'teacher' ? 'teacherLessonSessionBar' : 'studentLessonSessionBar');
+  if (bar) bar.style.display = 'none';
+
+  const session = legacyLessonSessions[type];
+  if (session) {
+    session.finished = true;
+    session.transcript = [];
+    session.seconds = 0;
+    if (session.interval) clearInterval(session.interval);
+  }
+
+  AppState.chatHistory = [];
+  try {
+    localStorage.removeItem(type === 'teacher'
+      ? 'archie.chat.teacher'
+      : 'archie.chat.student');
+  } catch {
+    // localStorage may be unavailable in private or restricted contexts.
+  }
+}
+
+function resetLegacyLessonAndReturnToSelection(type) {
+  clearLegacyChatCanvas(type);
+
+  if (type === 'teacher') {
+    currentTeacherSubject = null;
+    currentTeacherMainTopic = null;
+    currentTeacherSubtopic = null;
+  } else {
+    currentStudentSubject = null;
+    currentStudentMainTopic = null;
+    currentStudentSubtopic = null;
+  }
+  const durationStage = $(type === 'teacher' ? 'teacherDurationStage' : 'studentDurationStage');
+  const selectionStage = $(type === 'teacher' ? 'teacherSelectionStage' : 'studentSelectionStage');
+  const summary = $(type === 'teacher' ? 'teacherDurationSummary' : 'studentDurationSummary');
+  if (durationStage) durationStage.style.display = '';
+  if (selectionStage) selectionStage.style.display = 'none';
+  if (summary) summary.style.display = 'none';
+  AppState.activeSubject = null;
+  AppState.activeTopic = null;
+  AppState.activeTopicName = '';
+
+  const chat = $(type === 'teacher' ? 'teacherChat' : 'studentChat');
+  const selection = $(type === 'teacher' ? 'teacherSelection' : 'studentSelection');
+  if (chat) chat.style.display = 'none';
+  if (selection) selection.style.display = '';
+
+  if (type === 'teacher') {
+    if ($('teacherSubtopicStep')) $('teacherSubtopicStep').style.display = 'none';
+    if ($('teacherTopicStep')) $('teacherTopicStep').style.display = 'none';
+  } else {
+    if ($('studentSubtopicStep')) $('studentSubtopicStep').style.display = 'none';
+    if ($('studentTopicStep')) $('studentTopicStep').style.display = 'none';
+  }
+  if (typeof renderTeacherSelection === 'function' && type === 'teacher') {
+    renderTeacherSelection();
+  } else if (typeof renderStudentSelection === 'function' && type === 'student') {
+    renderStudentSelection();
+  }
+}
+
+async function finishLegacyLesson(type) {
+  const session = legacyLessonSessions[type];
+  if (!session || session.finished) return;
+  session.finished = true;
+  if (session.interval) clearInterval(session.interval);
+  const finishButton = $(`${type}FinishLesson`);
+  const finishLabel = finishButton?.textContent;
+  if (finishButton) {
+    finishButton.disabled = true;
+    finishButton.textContent = 'Değerlendiriliyor…';
+  }
+  try {
+    const overview = await requestLegacyLessonOverview(type);
+    const context = getLegacySessionTopic(type);
+    const progress = getProgress();
+    const existing = progress[context.topicId] || { total: 0, correct: 0 };
+    progress[context.topicId] = {
+      ...existing,
+      detectorScore: overview.score,
+      detectorStatus:
+        overview.status === 'Tamamlandı'
+          ? 'correct'
+          : overview.status === 'Eksik'
+            ? 'missing'
+            : 'neutral',
+      detectorUpdatedAt: new Date().toISOString(),
+      lessonGoodPoints: overview.goodPoints,
+      lessonWeakPoints: overview.weakPoints,
+    };
+    saveProgress(progress);
+    renderRoadmap();
+    showLegacyLessonOverview(type, overview);
+  } catch (error) {
+    console.error('[lesson_overview] failed:', error);
+    showLegacyLessonOverview(type, { error: error.message || 'Ders özeti alınamadı.' });
+  } finally {
+    if (finishButton) {
+      finishButton.disabled = false;
+      finishButton.textContent = finishLabel;
+    }
+  }
+}
+
 function startSelectionChat(type) {
   playLessonIntro(() => {
+    clearLegacyChatCanvas(type);
     const level = selectionLevelFor(type);
     AppState.activeLevel = level;
     AppState.activeTopicName = selectionTopicNameFor(type);
@@ -4292,10 +4704,12 @@ function startSelectionChat(type) {
       if ($('teacherSelection')) $('teacherSelection').style.display = 'none';
       if ($('teacherChat')) $('teacherChat').style.display = '';
       initTeacherChat();
+      startLegacyLessonSession('teacher');
     } else {
       if ($('studentSelection')) $('studentSelection').style.display = 'none';
       if ($('studentChat')) $('studentChat').style.display = '';
       initStudentChat();
+      startLegacyLessonSession('student');
     }
   });
 }
@@ -4343,6 +4757,7 @@ function playLessonIntro(next) {
 
 function renderTeacherSelection() {
   syncSelectionLevelToggle('teacherSelectionLevelToggle', currentTeacherLevel);
+  initLessonDurationSelection('teacher');
   renderSubjectGrid('teacherSubjectGrid', 'teacher');
   renderTeacherTopics();
   renderTeacherSubtopics();
@@ -4545,6 +4960,7 @@ function initTeacherChat() {
 
 function renderStudentSelection() {
   syncSelectionLevelToggle('studentSelectionLevelToggle', currentStudentLevel);
+  initLessonDurationSelection('student');
   renderSubjectGrid('studentSubjectGrid', 'student');
   renderStudentTopics();
   renderStudentSubtopics();
@@ -4648,17 +5064,14 @@ function initChatModes(type) {
   const chat = $(type === 'teacher' ? 'teacherChat' : 'studentChat');
   if (!chat) return;
   const boardBox = $(`${type}BoardBox`);
-  const voicePanel = $(`${type}VoiceMode`);
   const messages = $(`${type}Messages`);
-  const form = $(`${type}Form`);
   const modeTabs = chat.querySelectorAll('[data-chat-mode]');
   const setMode = (mode) => {
     modeTabs.forEach((tab) => tab.classList.toggle('active', tab.dataset.chatMode === mode));
-    if (messages) messages.hidden = mode !== 'chat';
-    if (form) form.hidden = mode !== 'chat';
+    // Tahta açıkken sohbet altta kalır: öğrenci çizerken okuyup yazabilsin.
+    chat.classList.toggle('board-open', mode === 'board');
+    if (messages) messages.scrollTop = messages.scrollHeight;
     if (boardBox) boardBox.style.display = mode === 'board' ? '' : 'none';
-    if (voicePanel) voicePanel.hidden = mode !== 'voice';
-    if (mode !== 'voice') stopVoiceSession(type);
     if (mode === 'board') {
       const penBtn = boardBox?.querySelector('.wb-tool[data-tool="pen"]');
       if (penBtn) penBtn.click();
@@ -4672,11 +5085,8 @@ function initChatModes(type) {
   modeTabs.forEach((tab) => { tab.onclick = () => setMode(tab.dataset.chatMode || 'chat'); });
   setMode('chat');
 
-  const voiceButton = $(`${type}VoiceModeBtn`);
-  if (voiceButton) initVoiceChat(type);
 }
 
-// ===== 🎙️ Sesli Sohbet v1 — Türkçe dinleme (STT) + Türkçe konuşma (TTS) =====
 // Akış: mikrofon → Türkçe konuşma tanıma (tr-TR) → sohbet mesajı → AI yanıtı
 // → Türkçe sesli okuma → yeniden dinleme. AI Öğretmen ve Öğrenci AI ortak kullanır.
 const VOICE_LANG = 'tr-TR';
@@ -4913,48 +5323,402 @@ function handleVoiceTranscript(type, text) {
   submitChatMessage(type, text, { speak: true });
 }
 
-// Yazılı ve sesli sohbetin ortak akışı: kullanıcı mesajı → AI yanıtı →
-// sesli sohbette Türkçe sesli okuma → yeniden dinleme.
+function getChatHistory(containerId) {
+  const container = $(containerId);
+  if (!container) return [];
+  return Array.from(container.querySelectorAll('.chat-msg:not(.system):not(.error)'))
+    .slice(-8)
+    .map((message) => ({
+      role: message.classList.contains('user') ? 'user' : 'assistant',
+      text: message.textContent || '',
+    }))
+    .filter((message) => message.text.trim());
+}
+
+function buildLegacyAiContext(type) {
+  const mainTopic = selectionMainTopicFor(type);
+  const subtopic = type === 'teacher' ? currentTeacherSubtopic : currentStudentSubtopic;
+  const selectedTopic = subtopic || mainTopic;
+  const topicTitle = selectedTopic?.name || AppState.activeTopicName || '';
+  return {
+    topicId: selectedTopic?.id || AppState.activeTopic || '',
+    topicTitle,
+    topicName: topicTitle,
+    subject: selectionSubjectFor(type) || AppState.activeSubject || '',
+    level: selectionLevelFor(type) || AppState.activeLevel || 'tyt',
+    subtopicTitle: subtopic?.name || '',
+    socraticMode: getSocraticMode().id,
+    masteryPercent: selectedTopic?.id ? getMasteryPercent(selectedTopic.id) : 0,
+    // Önceki dersin değerlendirmesinde eksik çıkan noktalar: öğretmen kaldığı yeri bilsin.
+    misconceptions: getProgress()[selectedTopic?.id]?.lessonWeakPoints || [],
+  };
+}
+
+function formatAiRequestError(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  return `⚠️ AI yanıtı alınamadı: ${message}`;
+}
+
+async function requestLegacyChatReply(type, message, telemetry, history, localScore) {
+  const mode = type === 'teacher' ? 'socratic_tutor' : 'feynman_student';
+  const canvas = $(type === 'teacher' ? 'teacherBoard' : 'studentBoard');
+  const imageDataUrl = canvas ? exportLegacyWhiteboardPng(canvas) : null;
+  const boardState = imageDataUrl
+    ? 'drawn'
+    : 'blank';
+  const response = await fetch('/api/debug-thinking', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAiAuthorizationHeaders(),
+    },
+    body: JSON.stringify({
+      mode,
+      message,
+      telemetry,
+      history,
+      boardState,
+      ...(imageDataUrl ? { imageDataUrl } : {}),
+      ...(typeof localScore === 'number' ? { feynmanPreScore: { score: localScore } } : {}),
+    }),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || typeof data?.hint !== 'string' || !data.hint.trim()) {
+    const code = typeof data?.code === 'string' ? data.code : `HTTP_${response.status}`;
+    const detail = typeof data?.error === 'string' ? data.error : response.statusText;
+    throw new Error(`${code}: ${detail || 'AI API returned no response.'}`);
+  }
+  return data;
+}
+
+async function requestLegacyDetectorEvaluation(input) {
+  const response = await fetch('/api/debug-thinking', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAiAuthorizationHeaders(),
+    },
+    body: JSON.stringify({ ...input, mode: 'detector_eval' }),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const code = typeof data?.code === 'string' ? data.code : `HTTP_${response.status}`;
+    const detail = typeof data?.error === 'string' ? data.error : response.statusText;
+    throw new Error(`${code}: ${detail || 'Detector evaluation failed.'}`);
+  }
+  const expectedStatus = data?.score >= 70 ? 'correct' : data?.score >= 40 ? 'neutral' : 'missing';
+  if (
+    !Number.isInteger(data?.score) ||
+    data.score < 0 ||
+    data.score > 100 ||
+    data.status !== expectedStatus ||
+    data.isCorrect !== (expectedStatus === 'correct') ||
+    (data.misconception !== null && typeof data.misconception !== 'string') ||
+    (expectedStatus === 'correct' && data.similarQuestion !== null)
+  ) {
+    throw new Error('DETECTOR_INVALID_RESPONSE: Detector returned an invalid evaluation.');
+  }
+  return data;
+}
+
+const legacyDetectorTickets = new Map();
+
+function beginLegacyDetectorAssessment(topicId) {
+  const ticket = (legacyDetectorTickets.get(topicId) || 0) + 1;
+  legacyDetectorTickets.set(topicId, ticket);
+  return ticket;
+}
+
+function recordLegacyDetectorScore(topicId, score, ticket) {
+  if (legacyDetectorTickets.get(topicId) !== ticket) return false;
+  const progress = getProgress();
+  const existing = progress[topicId] || { total: 0, correct: 0 };
+  progress[topicId] = {
+    ...existing,
+    detectorScore: score,
+    detectorUpdatedAt: new Date().toISOString(),
+  };
+  saveProgress(progress);
+  renderRoadmap();
+  return true;
+}
+
+function legacyTopicMetadata(topicId) {
+  const mainTopic = getAllTopics().find((topic) => topic.id === topicId);
+  if (mainTopic) return mainTopic;
+  const match = /^(.+)-sub-(\d+)$/.exec(topicId);
+  if (match) {
+    const parent = getAllTopics().find((topic) => topic.id === match[1]);
+    const subtopicTitle = parent?.subtopics?.[Number(match[2])];
+    if (parent && subtopicTitle) {
+      return { ...parent, id: topicId, name: subtopicTitle, subtopicTitle };
+    }
+  }
+  return { id: topicId, name: topicId, subject: 'Genel', level: AppState.activeLevel || 'tyt' };
+}
+
+function detectorFeedbackText(topicId, evaluation) {
+  const statusLabel = evaluation.status === 'correct'
+    ? 'Doğru'
+    : evaluation.status === 'neutral'
+      ? 'Kısmen doğru'
+      : 'Eksik / yanlış';
+  let text = `🧠 Doğruluk değerlendirmesi: ${evaluation.score}/100 · ${statusLabel}`;
+  if (evaluation.misconception) text += `\nYanılgı: ${evaluation.misconception}`;
+  if (evaluation.status === 'correct') return text;
+
+  const recommendations = [];
+  const bankItems = Array.isArray(QUESTION_BANK[topicId]) ? QUESTION_BANK[topicId].slice(0, 2) : [];
+  bankItems.forEach((item) => recommendations.push(`Soru bankası: ${item.prompt}`));
+  const similar = evaluation.similarQuestion;
+  if (similar?.question) {
+    const options = Array.isArray(similar.options)
+      ? similar.options.map((option, index) => `${String.fromCharCode(65 + index)}. ${option}`).join(' | ')
+      : '';
+    recommendations.push(`Yeni pratik: ${similar.question}${options ? ` — ${options}` : ''}`);
+  }
+  if (recommendations.length > 0) {
+    text += `\n📚 Pratik önerileri:\n${recommendations.map((item) => `• ${item}`).join('\n')}`;
+  }
+  return text;
+}
+
+function assessLegacyChatAnswer(topicId, topicName, subject, level, subtopicTitle, questionContext, answer, containerId) {
+  if (!topicId || !topicName) return;
+  const ticket = beginLegacyDetectorAssessment(topicId);
+  void requestLegacyDetectorEvaluation({
+    topicId,
+    topicName,
+    subject,
+    level,
+    subtopicTitle,
+    questionContext,
+    studentAnswer: answer,
+  }).then((evaluation) => {
+    if (!recordLegacyDetectorScore(topicId, evaluation.score, ticket)) return;
+    addChatMessage(containerId, detectorFeedbackText(topicId, evaluation), 'ai');
+  }).catch((error) => {
+    console.error('[Lemmy detector_eval] /api/debug-thinking request failed:', error);
+    addChatMessage(containerId, `⚠️ Doğruluk değerlendirmesi alınamadı: ${error.message || String(error)}`, 'ai');
+  });
+}
+
+function appendQuizDetectorFeedback(text) {
+  const feedback = $('quizFeedback');
+  if (!feedback) return;
+  const line = document.createElement('div');
+  line.className = 'quiz-detector-feedback';
+  line.textContent = text;
+  feedback.appendChild(line);
+}
+
+function assessLegacyQuizAnswer(question, selectedIndex) {
+  const topicId = question.topicId || quizState.topicId;
+  if (!topicId) return;
+  const topic = legacyTopicMetadata(topicId);
+  const ticket = beginLegacyDetectorAssessment(topicId);
+  void requestLegacyDetectorEvaluation({
+    topicId,
+    topicName: topic.name,
+    subject: topic.subject,
+    level: topic.level,
+    subtopicTitle: topic.subtopicTitle,
+    questionContext: question.prompt,
+    studentAnswer: question.options[selectedIndex] || '',
+    expectedAnswer: question.options[question.answer] || '',
+    explanation: question.explanation || '',
+  }).then((evaluation) => {
+    if (!recordLegacyDetectorScore(topicId, evaluation.score, ticket)) return;
+    if (quizState.questions[quizState.currentIndex] !== question || quizState.selectedOption !== selectedIndex) return;
+    appendQuizDetectorFeedback(detectorFeedbackText(topicId, evaluation));
+  }).catch((error) => {
+    console.error('[Study detector_eval] /api/debug-thinking request failed:', error);
+    if (quizState.questions[quizState.currentIndex] === question && quizState.selectedOption === selectedIndex) {
+      appendQuizDetectorFeedback(`⚠️ Doğruluk değerlendirmesi alınamadı: ${error.message || String(error)}`);
+    }
+  });
+}
+
+function formatLegacySuperscripts(text) {
+  const superscripts = {
+    0: '⁰',
+    1: '¹',
+    2: '²',
+    3: '³',
+    4: '⁴',
+    5: '⁵',
+    6: '⁶',
+    7: '⁷',
+    8: '⁸',
+    9: '⁹',
+  };
+  return String(text || '').replace(/([A-Za-z0-9)\]}]+)\^([0-9]+)/g, (_, base, exponent) =>
+    base + String(exponent).split('').map((digit) => superscripts[digit] || `^${digit}`).join('')
+  );
+}
+
+function formatLegacyLatexText(text) {
+  let formatted = String(text || '');
+  formatted = formatted
+    .replace(/\\\[((?:.|\n)*?)\\\]/g, '$1')
+    .replace(/\\\(((?:.|\n)*?)\\\)/g, '$1')
+    .replace(/\$\$((?:.|\n)*?)\$\$/g, '$1')
+    .replace(/\$([^$\n]+)\$/g, '$1')
+    .replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '($1 / $2)')
+    .replace(/\\sqrt\s*\{([^{}]+)\}/g, '√($1)')
+    .replace(/\\sqrt([A-Za-z0-9]+)/g, '√$1')
+    .replace(/\\times/g, '×')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\pi\b/g, 'π')
+    .replace(/\\theta\b/g, 'θ')
+    .replace(/\\alpha\b/g, 'α')
+    .replace(/\\beta\b/g, 'β')
+    .replace(/\\sum\b/g, 'Σ')
+    .replace(/\\le\b/g, '≤')
+    .replace(/\\ge\b/g, '≥')
+    .replace(/\\neq\b/g, '≠')
+    .replace(/\\pm\b/g, '±')
+    .replace(/\\rightarrow/g, '→')
+    .replace(/\\left/g, '')
+    .replace(/\\right/g, '')
+    .replace(/[{}]/g, '')
+    .replace(/([A-Za-z0-9]+)\^([0-9])/g, (_, base, exponent) => {
+      const superscripts = { 0:'⁰',1:'¹',2:'²',3:'³',4:'⁴',5:'⁵',6:'⁶',7:'⁷',8:'⁸',9:'⁹' };
+      return base + (superscripts[exponent] || `^${exponent}`);
+    })
+    .replace(/\\([a-zA-Z]+)/g, '$1')
+    .replace(/[^\S\n]+/g, ' ')
+    .trim();
+  formatted = formatLegacySuperscripts(formatted);
+  return formatted.replace(/\$\$/g, '').replace(/\$/g, '');
+}
+
+function extractLegacyWhiteboardDraw(text) {
+  const raw = String(text || '');
+  const start = raw.indexOf('[[WHITEBOARD_DRAW:');
+  if (start < 0) return { text: formatLegacyLatexText(raw), commands: [] };
+  const jsonStart = raw.indexOf('[', start + '[[WHITEBOARD_DRAW:'.length);
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let jsonEnd = -1;
+  for (let i = jsonStart; i < raw.length; i += 1) {
+    const char = raw[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === '[') depth += 1;
+    else if (char === ']') {
+      depth -= 1;
+      if (depth === 0) {
+        jsonEnd = i;
+        break;
+      }
+    }
+  }
+  const jsonText = jsonEnd >= 0 ? raw.slice(jsonStart, jsonEnd + 1) : '[]';
+  let commands = [];
+  try {
+    const parsed = JSON.parse(jsonText);
+    commands = Array.isArray(parsed) ? parsed.slice(0, 20) : [];
+  } catch (error) {
+    console.warn('[whiteboard] AI çizim komutu ayrıştırılamadı:', error);
+  }
+  const fullEnd = jsonEnd >= 0 ? Math.min(raw.length, jsonEnd + 3) : raw.length;
+  return {
+    text: formatLegacyLatexText(
+      (raw.slice(0, start) + raw.slice(fullEnd)).trim(),
+    ),
+    commands,
+  };
+}
+
+function applyLegacyWhiteboardCommands(type, commands, options) {
+  const canvas = $(type === 'teacher' ? 'teacherBoard' : 'studentBoard');
+  if (!canvas || typeof canvas.__wbApplyDrawingCommands !== 'function') return;
+  canvas.__wbApplyDrawingCommands(commands, options);
+  // Çizim gizli sekmede kalmasın: tahtayı aç.
+  const boardTab = $(type === 'teacher' ? 'teacherChat' : 'studentChat')?.querySelector('[data-chat-mode="board"]');
+  if (boardTab && !boardTab.classList.contains('active')) boardTab.click();
+}
+
+const chatRequests = { teacher: 0, student: 0 };
+
+// Yanıt beklenirken "yazıyor" satırını gösterir ve ikinci gönderimi engeller.
+function setChatPending(type, pending) {
+  const container = $(`${type}Messages`);
+  container?.querySelector('.chat-typing')?.remove();
+  if (pending) {
+    addChatMessage(`${type}Messages`, type === 'teacher' ? 'Archie düşünüyor…' : 'Lemmy düşünüyor…', 'system chat-typing');
+  }
+  const sendButton = $(`${type}Form`)?.querySelector('button[type="submit"]');
+  if (sendButton) sendButton.disabled = pending;
+}
+
+// Yazılı sohbet akışı: kullanıcı mesajı → AI yanıtı.
 function submitChatMessage(type, text, opts) {
   const msg = String(text || '').trim();
   if (!msg) return;
-  const options = opts || {};
   const containerId = type === 'teacher' ? 'teacherMessages' : 'studentMessages';
+  const history = getChatHistory(containerId);
+  const context = buildLegacyAiContext(type);
   addChatMessage(containerId, msg, 'user');
-  const session = voiceSessions[type];
-  if (session && session.active) setVoiceStatus(type, '🤔 Archie düşünüyor…');
-  setTimeout(() => {
-    const reply = type === 'teacher' ? generateTutorResponse(msg) : generateStudentResponse(msg);
-    addChatMessage(containerId, reply, 'ai');
-    if (type === 'student' && msg.length >= 60) {
-      awardFeynmanOysters(msg, AppState.activeTopicName || selectionTopicNameFor('student'));
-    }
-    const active = voiceSessions[type] && voiceSessions[type].active;
-    if (options.speak || active) {
-      setVoiceStatus(type, '🧑‍🏫 Archie konuşuyor…');
-      speakTurkish(reply, () => { if (voiceSessions[type] && voiceSessions[type].active) startVoiceListening(type); });
-    }
-  }, 300);
-}
+  const lessonSession = legacyLessonSessions[type];
+  if (lessonSession && !lessonSession.finished) {
+    lessonSession.transcript.push(`Kullanıcı: ${msg}`);
+  }
 
-function generateStudentResponse(msg) {
-  const lower = msg.toLowerCase();
-  if (lower.includes('nasıl geçti') || lower.includes('nasil gecti') || lower.includes('günüm')) {
-    return '💬 Bugününü dinliyorum! Çalıştığın konular, çözdüğün sorular ve hissettiklerin hakkında konuşalım. Nasıl geçti?';
+  const localScore = type === 'student' ? scoreFeynmanExplanation(msg) : null;
+  if (type === 'student' && msg.length >= 60) {
+    awardFeynmanOysters(msg, context.topicTitle || selectionTopicNameFor('student'));
   }
-  if (lower.includes('motivasyon') || lower.includes('motiv')) {
-    return '💪 Sen bugün de çok iyisin! Dün senden daha güçlüsün. Küçük adımlar büyük başarılar getirir. Devam et!';
-  }
-  if (lower.includes('program') || lower.includes('programı')) {
-    return '📅 İşte sana özel çalışma programı: Sabah: 1 konu tekrar → Öğlen: 20 soru → Akşam: 1 yeni konu → Gece: Tekrar. Bugün başlayalım mı?';
-  }
-  if (lower.includes('matematik')) {
-    return '🧮 Matematik çalışmak için: 1) Konuyu öğren 2) Örnek çöz 3) Kendin dene 4) Yanlışlarını analiz et. Zayıf konunu seçip quiz çözebilirsin!';
-  }
-  if (lower.includes('fotosentez')) {
-    return '🌿 Fotosentez hakkında konuşalım! 6CO₂ + 6H₂O + ışık → C₆H₁₂O₆ + 6O₂. Nerede takıldın?';
-  }
-  return `🎧 Seni dinliyorum! "${msg}" hakkında konuştuk. Çalışma motivasyonunu artırmak için birlikte plan yapabiliriz.`;
+  const requestId = ++chatRequests[type];
+  setChatPending(type, true);
+  void requestLegacyChatReply(type, msg, context, history, localScore)
+    .then((data) => {
+      if (chatRequests[type] !== requestId) return;
+      setChatPending(type, false);
+      const extracted = extractLegacyWhiteboardDraw(data?.hint || data?.reply || '');
+      if (extracted.text) addChatMessage(containerId, extracted.text, 'ai');
+      if (lessonSession && !lessonSession.finished) {
+        lessonSession.transcript.push(`AI: ${extracted.text}`);
+      }
+      const drawingCommands = Array.isArray(data?.drawingCommands)
+        ? data.drawingCommands
+        : extracted.commands;
+      let finalDrawingCommands = drawingCommands;
+      if (
+        drawingCommands.length > 0
+        && /(büyüt|yenile|yeniden çiz|temizleyip çiz|eskisini sil)/i.test(msg)
+        && !drawingCommands.some((command) => command?.type === 'clear')
+      ) {
+        finalDrawingCommands = [{ type: 'clear' }, ...drawingCommands];
+      }
+      if (finalDrawingCommands.length) {
+        console.info('[legacy-whiteboard] WHITEBOARD_DRAW', {
+          mode: type,
+          canvasId: type === 'teacher' ? 'teacherBoard' : 'studentBoard',
+          commandCount: finalDrawingCommands.length,
+          commandTypes: finalDrawingCommands.map((command) => command?.type),
+        });
+        applyLegacyWhiteboardCommands(type, finalDrawingCommands, {
+          clearAll: /tahtayı\s+(?:\S+\s+)?(?:sil|temizle)|her ?şeyi sil/i.test(msg),
+        });
+      }
+    })
+    .catch((error) => {
+      console.error(`[${type === 'teacher' ? 'Archie' : 'Lemmy'}] /api/debug-thinking request failed:`, error);
+      if (chatRequests[type] !== requestId) return;
+      setChatPending(type, false);
+      addChatMessage(containerId, formatAiRequestError(error), 'ai error');
+      // Öğrenci mesajını yeniden yazmasın: tekrar göndermesi için geri koy.
+      const input = $(`${type}Input`);
+      if (input && !input.value) input.value = msg;
+    });
 }
 
 function addChatMessage(containerId, msg, type) {
@@ -4968,11 +5732,161 @@ function addChatMessage(containerId, msg, type) {
 }
 
 // ===== Whiteboard Drawing =====
+function exportLegacyWhiteboardPng(canvas) {
+  if (!canvas) return null;
+  if (typeof canvas.__wbHasDrawing === 'function' && !canvas.__wbHasDrawing()) {
+    return null;
+  }
+
+  const width = Math.max(1, canvas.width);
+  const height = Math.max(1, canvas.height);
+  const scale = Math.min(1, 1600 / width, 1200 / height);
+  const outputWidth = Math.max(1, Math.floor(width * scale));
+  const outputHeight = Math.max(1, Math.floor(height * scale));
+  const output = document.createElement('canvas');
+  output.width = outputWidth;
+  output.height = outputHeight;
+  const ctx = output.getContext('2d');
+  if (!ctx) return null;
+  // Koyu tahtada açık renkli kalem beyaz zeminde kaybolur; tahtanın zeminiyle dışa aktar.
+  ctx.fillStyle = typeof canvas.__wbBackground === 'function' ? canvas.__wbBackground() : '#ffffff';
+  ctx.fillRect(0, 0, outputWidth, outputHeight);
+  ctx.drawImage(canvas, 0, 0, outputWidth, outputHeight);
+  const dataUrl = output.toDataURL('image/png');
+  if (new Blob([dataUrl]).size > 5 * 1024 * 1024) return null;
+  return dataUrl;
+}
+
+// Koyu zeminde (gece modu, kara tahta) koyu mürekkep okunmaz; açık renge çevrilir.
+function readableBoardInk(color, dark) {
+  const hex = typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : '#1e293b';
+  if (!dark) return hex;
+  const [r, g, b] = [1, 3, 5].map((start) => parseInt(hex.slice(start, start + 2), 16));
+  return r * 0.299 + g * 0.587 + b * 0.114 < 110 ? '#f8fafc' : hex;
+}
+
+// Tek bir AI çizim komutunu (0-1000 normalize alan) tuvalin o anki boyutuna göre
+// temel şekillere açar. Her yeniden çizimde çağrılır, böylece tahta gizliyken
+// gelen çizimler de tahta açılınca doğru boyutta görünür.
+function expandAiBoardCommand(command, width, height, dark = false) {
+  const clamp = (value, min, max, fallback) => {
+    const number = Number(value);
+    return Math.max(min, Math.min(max, Number.isFinite(number) ? number : fallback));
+  };
+  const px = (value) => (width * clamp(value, 0, 1000, 0)) / 1000;
+  const py = (value) => (height * clamp(value, 0, 1000, 0)) / 1000;
+  const color = readableBoardInk(command.color, dark);
+  const axisColor = dark ? '#94a3b8' : '#64748b';
+  const lineWidth = clamp(command.width, 1, 20, 4);
+  const label = (x, y, text, size = 18, ink = color) => ({ type: 'aiText', x, y, text, color: ink, size });
+
+  switch (command.type) {
+    case 'text':
+      return [label(px(command.x), py(command.y), String(command.text || '').slice(0, 180), clamp(command.size, 10, 64, 28))];
+    case 'line':
+    case 'arrow':
+      return [{
+        type: command.type,
+        color,
+        lineWidth,
+        x1: px(command.x1 ?? command.from?.[0]),
+        y1: py(command.y1 ?? command.from?.[1]),
+        x2: px(command.x2 ?? command.to?.[0]),
+        y2: py(command.y2 ?? command.to?.[1]),
+      }];
+    case 'rect':
+    case 'highlight':
+      return [{
+        type: command.type,
+        color,
+        lineWidth: 4,
+        x: px(command.x),
+        y: py(command.y),
+        w: px(command.width ?? command.w),
+        h: py(command.height ?? command.h),
+      }];
+    case 'erase':
+      return [{
+        type: 'eraseRect',
+        x: px(command.x),
+        y: py(command.y),
+        w: px(command.w ?? command.width),
+        h: py(command.h ?? command.height),
+      }];
+    case 'circle':
+      return [{
+        type: 'circle',
+        color,
+        lineWidth: 4,
+        x: px(command.x),
+        y: py(command.y),
+        r: Math.max(1, (Math.min(width, height) * clamp(command.radius, 1, 1000, 20)) / 1000),
+      }];
+    case 'unit_circle': {
+      const cx = width * 0.36;
+      const cy = height * 0.52;
+      const r = (Math.min(width, height) * clamp(command.radius, 220, 360, 300)) / 1000;
+      const accent = dark ? '#60a5fa' : '#2563eb';
+      const shapes = [
+        { type: 'line', color: axisColor, lineWidth: 2, x1: cx - r * 1.35, y1: cy, x2: cx + r * 1.35, y2: cy },
+        { type: 'line', color: axisColor, lineWidth: 2, x1: cx, y1: cy - r * 1.35, x2: cx, y2: cy + r * 1.35 },
+        { type: 'circle', color, lineWidth: 3, x: cx, y: cy, r },
+        label(cx + r + 6, cy + 20, '1'),
+        label(cx - r - 22, cy + 20, '-1'),
+        label(cx + 8, cy - r - 12, '1'),
+        label(cx + 8, cy + r + 20, '-1'),
+      ];
+      if (command.showAxes !== false) {
+        shapes.push(label(cx + r * 1.35 + 6, cy + 6, 'x', 20), label(cx - 18, cy - r * 1.35 + 8, 'y', 20));
+      }
+      const angle = Number(command.angleDeg);
+      if (command.angleDeg !== undefined && Number.isFinite(angle)) {
+        const radians = (angle * Math.PI) / 180;
+        const x = cx + r * Math.cos(radians);
+        const y = cy - r * Math.sin(radians);
+        shapes.push(
+          { type: 'line', color: accent, lineWidth: 4, x1: cx, y1: cy, x2: x, y2: y },
+          { type: 'circle', color: accent, lineWidth: 3, x, y, r: 5 },
+          label(x + (Math.cos(radians) < 0 ? -48 : 12), y + (Math.sin(radians) < 0 ? 24 : -8), `${angle}°`, 20, accent),
+        );
+      }
+      if (command.label) shapes.push(label(width * 0.04, height * 0.1, String(command.label), 20));
+      return shapes;
+    }
+    case 'coordinate_plane': {
+      const cx = width * 0.36;
+      const cy = height * 0.52;
+      return [
+        { type: 'arrow', color: axisColor, lineWidth: 2, x1: width * 0.05, y1: cy, x2: width * 0.66, y2: cy },
+        { type: 'arrow', color: axisColor, lineWidth: 2, x1: cx, y1: height * 0.94, x2: cx, y2: height * 0.08 },
+        label(width * 0.67, cy + 6, String(command.xLabel || 'x'), 20),
+        label(cx + 12, height * 0.12, String(command.yLabel || 'y'), 20),
+      ];
+    }
+    case 'formula_box': {
+      const lines = Array.isArray(command.lines) ? command.lines.slice(0, 8).map(String) : [];
+      if (lines.length === 0) return [];
+      const w = Math.min(width * 0.3, 320);
+      const h = Math.min(height * 0.84, 24 + lines.length * 30);
+      const x = command.position === 'left' ? width * 0.02 : width * 0.98 - w;
+      const y = height * 0.08;
+      const longest = Math.max(...lines.map((line) => line.length));
+      const size = clamp((w - 28) / (longest * 0.6), 11, 22, 18);
+      return [
+        { type: 'eraseRect', x: x - 6, y: y - 6, w: w + 12, h: h + 12 },
+        { type: 'rect', color, lineWidth: 3, x, y, w, h },
+        ...lines.map((line, index) => label(x + 14, y + 12 + ((h - 24) / lines.length) * (index + 0.72), line, size)),
+      ];
+    }
+    default:
+      return [];
+  }
+}
+
 function initWhiteboards() {
   const boards = [
     { canvasId: 'teacherBoard', toolsId: 'teacherTools', clearId: 'teacherClear' },
     { canvasId: 'studentBoard', toolsId: 'studentTools', clearId: 'studentClear' },
-    { canvasId: 'tutorBoard', toolsId: 'tutorTools', clearId: 'tutorClear' },
   ];
 
   boards.forEach(({ canvasId, toolsId, clearId }) => {
@@ -4992,6 +5906,10 @@ function initWhiteboards() {
     const history = [];
 
     const boardBox = canvas.closest('.whiteboard-box');
+    const isBoardDark = () => {
+      const theme = boardBox?.dataset.wbTheme || 'default';
+      return theme === 'karatahta' || (theme === 'default' && isNightBoardMode());
+    };
     applyNightBoardPalette(boardBox, isNightBoardMode());
     const bgCanvas = document.createElement('canvas');
     bgCanvas.className = 'whiteboard-bg sky-board-bg';
@@ -5040,6 +5958,11 @@ function initWhiteboards() {
     }
 
     function paintStroke(stroke, preview = false) {
+      if (stroke.type === 'ai') {
+        expandAiBoardCommand(stroke.command, canvas.width, canvas.height, isBoardDark())
+          .forEach((shape) => paintStroke(shape));
+        return;
+      }
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
@@ -5074,11 +5997,47 @@ function initWhiteboards() {
             ctx.stroke();
           }
         }
+      } else if (stroke.type === 'aiText') {
+        ctx.font = `700 ${stroke.size || 28}px sans-serif`;
+        const text = formatLegacySuperscripts(stroke.text || '');
+        const metrics = ctx.measureText(text);
+        const padding = 3;
+        // Yazının arkasındaki çizgileri sil (zemin rengiyle boyamadan, her temada çalışır).
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.fillRect(
+          (stroke.x || 0) - padding,
+          (stroke.y || 0) - (stroke.size || 28) * 0.85 - padding,
+          metrics.width + padding * 2,
+          (stroke.size || 28) * 1.1 + padding * 2,
+        );
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.fillStyle = stroke.color || color;
+        ctx.fillText(text, stroke.x || 0, stroke.y || 0);
       } else if (stroke.type === 'line') {
         ctx.globalCompositeOperation = 'source-over';
         ctx.beginPath();
         ctx.moveTo(stroke.x1, stroke.y1);
         ctx.lineTo(stroke.x2, stroke.y2);
+        ctx.stroke();
+      } else if (stroke.type === 'arrow') {
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.beginPath();
+        ctx.moveTo(stroke.x1, stroke.y1);
+        ctx.lineTo(stroke.x2, stroke.y2);
+        ctx.stroke();
+        const angle = Math.atan2(stroke.y2 - stroke.y1, stroke.x2 - stroke.x1);
+        const head = Math.max(10, (stroke.lineWidth || 4) * 3);
+        ctx.beginPath();
+        ctx.moveTo(stroke.x2, stroke.y2);
+        ctx.lineTo(
+          stroke.x2 - head * Math.cos(angle - Math.PI / 6),
+          stroke.y2 - head * Math.sin(angle - Math.PI / 6),
+        );
+        ctx.moveTo(stroke.x2, stroke.y2);
+        ctx.lineTo(
+          stroke.x2 - head * Math.cos(angle + Math.PI / 6),
+          stroke.y2 - head * Math.sin(angle + Math.PI / 6),
+        );
         ctx.stroke();
       } else if (stroke.type === 'rect') {
         ctx.globalCompositeOperation = 'source-over';
@@ -5096,6 +6055,13 @@ function initWhiteboards() {
         ctx.lineTo(stroke.x3, stroke.y3);
         ctx.closePath();
         ctx.stroke();
+      } else if (stroke.type === 'eraseRect') {
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.fillRect(stroke.x, stroke.y, stroke.w, stroke.h);
+      } else if (stroke.type === 'highlight') {
+        ctx.globalAlpha = 0.28;
+        ctx.fillStyle = stroke.color;
+        ctx.fillRect(stroke.x, stroke.y, stroke.w, stroke.h);
       }
 
       if (preview && stroke.sizeLabel) {
@@ -5123,8 +6089,42 @@ function initWhiteboards() {
     }
 
     function resizeCanvas() {
-      const cssW = Math.max(1, Math.floor(canvas.clientWidth || canvas.offsetWidth || 300));
-      const cssH = Math.max(1, Math.floor(canvas.clientHeight || canvas.offsetHeight || 240));
+      const rect = canvas.getBoundingClientRect();
+      const cssW = Math.max(1, Math.floor(
+        rect.width > 0
+          ? rect.width
+          : (canvas.clientWidth || canvas.offsetWidth || 300),
+      ));
+      const cssH = Math.max(1, Math.floor(
+        rect.height > 0
+          ? rect.height
+          : (canvas.clientHeight || canvas.offsetHeight || 240),
+      ));
+      if (canvas.width === cssW && canvas.height === cssH) {
+        drawWhiteBackground();
+        redrawAll();
+        return;
+      }
+
+      const scaleX = cssW / Math.max(1, canvas.width || cssW);
+      const scaleY = cssH / Math.max(1, canvas.height || cssH);
+      if (scaleX !== 1 || scaleY !== 1) {
+        // AI komutları normalize koordinatta saklanır; yalnızca öğrenci çizgileri ölçeklenir.
+        history.forEach((stroke) => {
+          if (stroke.type === 'ai') return;
+          (stroke.points || []).forEach((point) => {
+            point.x *= scaleX;
+            point.y *= scaleY;
+          });
+          ['x', 'x1', 'x2', 'x3', 'w'].forEach((key) => {
+            if (typeof stroke[key] === 'number') stroke[key] *= scaleX;
+          });
+          ['y', 'y1', 'y2', 'y3', 'h'].forEach((key) => {
+            if (typeof stroke[key] === 'number') stroke[key] *= scaleY;
+          });
+          if (typeof stroke.r === 'number') stroke.r *= Math.min(scaleX, scaleY);
+        });
+      }
       canvas.width = cssW;
       canvas.height = cssH;
       bgCanvas.width = cssW;
@@ -5178,6 +6178,7 @@ function initWhiteboards() {
           themeOptions.forEach((o) => o.classList.remove('active'));
           opt.classList.add('active');
           applyWhiteboardTheme(boardBox, theme);
+          redrawAll();
           themeDropdown.style.display = 'none';
           settingsBtn.setAttribute('aria-expanded', 'false');
           playAppSound('click');
@@ -5283,9 +6284,35 @@ function initWhiteboards() {
     }, { passive: false });
     canvas.addEventListener('touchcancel', endStroke);
 
+    // AI yalnızca kendi çizimlerini temizler; öğrencinin çizgileri ancak öğrenci
+    // tahtanın silinmesini açıkça isterse (clearAll) kaldırılır.
+    function applyDrawingCommands(commands, { clearAll = false } = {}) {
+      if (!Array.isArray(commands)) return;
+      commands.slice(0, 20).forEach((command) => {
+        if (!command || typeof command !== 'object') return;
+        if (command.type === 'clear') {
+          const kept = clearAll ? [] : history.filter((stroke) => stroke.type !== 'ai');
+          history.length = 0;
+          history.push(...kept);
+          return;
+        }
+        history.push({ type: 'ai', command });
+      });
+      redrawAll();
+    }
+
+    canvas.__wbApplyDrawingCommands = applyDrawingCommands;
+
     // Expose clear for external callers if needed
     canvas.__wbClear = clearBoard;
     canvas.__wbResize = resizeCanvas;
+    canvas.__wbHasDrawing = () => history.some((stroke) => {
+      if (stroke.type === 'ai') return stroke.command.type !== 'erase';
+      if (stroke.type === 'eraser') return false;
+      if (stroke.type === 'pen') return stroke.points.length > 0;
+      return true;
+    });
+    canvas.__wbBackground = () => (isBoardDark() ? NIGHT_BOARD_BG : '#ffffff');
     redrawAll();
   });
 }
@@ -5921,12 +6948,14 @@ function renderProfilePage() {
   // Stats
   const progress = getProgress();
   const allTopics = getAllTopics();
-  const completedCount = Object.values(progress).filter((p) => p.total > 0).length;
+  const completedCount = Object.values(progress).filter(isTopicCompleted).length;
   const totalCount = allTopics.length;
   const pct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
   const weakCount = allTopics.filter((t) => {
     const p = progress[t.id];
-    return p && p.total > 0 && (p.correct / p.total) < 0.5;
+    return typeof p?.detectorScore === 'number'
+      ? p.detectorScore < 40
+      : p && p.total > 0 && (p.correct / p.total) < 0.5;
   }).length;
 
   if ($('statCompleted')) $('statCompleted').textContent = completedCount;

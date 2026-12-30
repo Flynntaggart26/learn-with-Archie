@@ -1,5 +1,5 @@
 import { createInitialCard, reviewCard } from './sm2Engine';
-import { estimateMasteryFromHistory } from './bktEngine';
+import { detectorScoreToMasteryProbability, estimateMasteryFromHistory } from './bktEngine';
 import { emitStatsUpdated } from './plannerStore';
 import { rechargeAiEnergy } from './aiRouter';
 import type { Sm2Card, Sm2ReviewResult } from '../types';
@@ -14,6 +14,8 @@ import type { Sm2Card, Sm2ReviewResult } from '../types';
 const REVIEWS_KEY = 'archie.sm2.reviews';
 const HISTORY_KEY = 'archie.mastery.history';
 const ATTEMPTS_KEY = 'archie.quiz.attempts';
+const DETECTOR_SCORES_KEY = 'archie.mastery.detector-scores';
+const DETECTOR_PROGRESS_KEY = 'archie.mastery.detector-progress';
 
 export interface AttemptRecord {
   topicId: string;
@@ -30,6 +32,25 @@ export interface TopicAccuracy {
 
 type ReviewMap = Record<string, Sm2Card>;
 type AccuracyMap = Record<string, TopicAccuracy>;
+type DetectorScoreMap = Record<string, number>;
+export type DetectorProgressStatus = 'missing' | 'neutral' | 'correct';
+
+export interface DetectorProgressRecord {
+  score: number;
+  status: DetectorProgressStatus;
+  isCorrect: boolean;
+  misconception: string | null;
+}
+
+type DetectorProgressMap = Record<string, DetectorProgressRecord>;
+
+let detectorRequestSequence = 0;
+const latestDetectorRequests = new Map<string, number>();
+
+export interface DetectorAssessmentTicket {
+  topicId: string;
+  sequence: number;
+}
 
 function readJSON<T>(key: string, fallback: T): T {
   try {
@@ -72,6 +93,107 @@ export function getAllAccuracies(): AccuracyMap {
 
 export function getAttempts(): AttemptRecord[] {
   return readJSON<AttemptRecord[]>(ATTEMPTS_KEY, []);
+}
+
+export function getLatestDetectorScore(topicId: string): number | null {
+  const progress = readJSON<DetectorProgressMap>(DETECTOR_PROGRESS_KEY, {});
+  const progressScore = progress[topicId]?.score;
+  if (typeof progressScore === 'number' && Number.isFinite(progressScore)) {
+    return progressScore;
+  }
+  const scores = readJSON<DetectorScoreMap>(DETECTOR_SCORES_KEY, {});
+  const score = scores[topicId];
+  return typeof score === 'number' && Number.isFinite(score) ? score : null;
+}
+
+export function getLatestDetectorProgress(topicId: string): DetectorProgressRecord | null {
+  const progress = readJSON<DetectorProgressMap>(DETECTOR_PROGRESS_KEY, {});
+  const record = progress[topicId];
+  if (
+    !record ||
+    !Number.isFinite(record.score) ||
+    record.score < 0 ||
+    record.score > 100 ||
+    !['missing', 'neutral', 'correct'].includes(record.status) ||
+    typeof record.isCorrect !== 'boolean' ||
+    (record.misconception !== null && typeof record.misconception !== 'string')
+  ) {
+    return null;
+  }
+  return record;
+}
+
+export function beginDetectorAssessment(topicId: string): DetectorAssessmentTicket {
+  if (!topicId.trim()) {
+    throw new Error('A valid topicId is required.');
+  }
+  const sequence = ++detectorRequestSequence;
+  latestDetectorRequests.set(topicId, sequence);
+  return { topicId, sequence };
+}
+
+export function recordDetectorScore(
+  topicId: string,
+  score: number,
+  ticket?: DetectorAssessmentTicket,
+): boolean {
+  if (!topicId.trim() || !Number.isFinite(score)) {
+    throw new Error('A valid topicId and detector score are required.');
+  }
+  if (
+    ticket &&
+    (
+      ticket.topicId !== topicId ||
+      latestDetectorRequests.get(topicId) !== ticket.sequence
+    )
+  ) {
+    return false;
+  }
+  const scores = readJSON<DetectorScoreMap>(DETECTOR_SCORES_KEY, {});
+  scores[topicId] = Math.round(Math.min(100, Math.max(0, score)));
+  writeJSON(DETECTOR_SCORES_KEY, scores);
+  emitStatsUpdated();
+  return true;
+}
+
+export function recordDetectorEvaluation(
+  topicId: string,
+  evaluation: DetectorProgressRecord,
+  ticket?: DetectorAssessmentTicket,
+): boolean {
+  if (
+    !topicId.trim() ||
+    !Number.isFinite(evaluation.score) ||
+    evaluation.score < 0 ||
+    evaluation.score > 100 ||
+    !['missing', 'neutral', 'correct'].includes(evaluation.status) ||
+    typeof evaluation.isCorrect !== 'boolean' ||
+    (evaluation.misconception !== null && typeof evaluation.misconception !== 'string')
+  ) {
+    throw new Error('A valid detector evaluation is required.');
+  }
+  if (
+    ticket &&
+    (
+      ticket.topicId !== topicId ||
+      latestDetectorRequests.get(topicId) !== ticket.sequence
+    )
+  ) {
+    return false;
+  }
+  const score = Math.round(evaluation.score);
+  const progress = readJSON<DetectorProgressMap>(DETECTOR_PROGRESS_KEY, {});
+  progress[topicId] = {
+    ...evaluation,
+    score,
+  };
+  writeJSON(DETECTOR_PROGRESS_KEY, progress);
+
+  const scores = readJSON<DetectorScoreMap>(DETECTOR_SCORES_KEY, {});
+  scores[topicId] = score;
+  writeJSON(DETECTOR_SCORES_KEY, scores);
+  emitStatsUpdated();
+  return true;
 }
 
 /**
@@ -196,6 +318,11 @@ export function getMasteryProbability(topicId: string): number {
  * confidence.
  */
 export function getMasteryDisplayPercent(topicId: string): number {
+  const detectorScore = getLatestDetectorScore(topicId);
+  if (detectorScore !== null) {
+    return Math.round(detectorScoreToMasteryProbability(detectorScore) * 100);
+  }
+
   const accuracy = getAccuracy(topicId);
   if (!accuracy || accuracy.total === 0) {
     return 0;

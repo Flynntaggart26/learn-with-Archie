@@ -432,8 +432,12 @@ export function buildStudentTelemetry(topicId: string): StudentTelemetry {
   const canonicalId = resolveCanonicalTopicId(topicId);
   const node = getTopicById(canonicalId);
   const parent = getParentTopic(canonicalId);
-  const effectiveTopic: TopicNode | undefined = parent || node;
+  const isSubtopic = Boolean(node && parent && node.id !== parent.id);
+  const effectiveTopic: TopicNode | undefined = isSubtopic ? node : (node || parent);
   const effectiveTopicId = effectiveTopic?.id || canonicalId || 'tyt-mat-temel-kavramlar';
+  const topicTitle = isSubtopic
+    ? parent?.name || effectiveTopic?.name || 'Temel Kavramlar'
+    : effectiveTopic?.name || 'Temel Kavramlar';
 
   const masteryProb = getMasteryProbability(effectiveTopicId);
   const masteryPercent = Math.round(masteryProb * 100);
@@ -471,11 +475,9 @@ export function buildStudentTelemetry(topicId: string): StudentTelemetry {
     }
   }
 
-  const isSubtopic = Boolean(node && parent && node.id !== parent.id);
-
   return {
     topicId: effectiveTopicId,
-    topicTitle: effectiveTopic?.name || 'Temel Kavramlar',
+    topicTitle,
     subject: effectiveTopic?.subject || 'Matematik',
     level: effectiveTopic?.level || 'TYT',
     subtopicTitle: isSubtopic ? node?.name : undefined,

@@ -16,6 +16,10 @@ function clampProbability(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
 
+export function detectorScoreToMasteryProbability(score: number): number {
+  return clampProbability(score / 100);
+}
+
 export function calculateMastery(
   previousMastery: number,
   isCorrect: boolean,

@@ -18,10 +18,31 @@ const cacheBustPlugIn = (): Plugin => ({
 
 // Dev'de /api/debug-thinking'i api/debug-thinking.js handler'iyla ayni kaynakdan
 // servis eder (prod'da Vercel serverless function olarak calisir).
-const debugThinkingApiPlugin = (): Plugin => ({
+const debugThinkingApiPlugin = (mode: string): Plugin => ({
   name: 'debug-thinking-dev-api',
   apply: 'serve',
   configureServer(server) {
+    const fileEnv = loadEnv(mode, process.cwd(), '');
+    const serverEnv: Record<string, string | undefined> = {
+      GROQ_API_KEY: fileEnv.GROQ_API_KEY,
+      GROQ_BASE_URL: fileEnv.GROQ_BASE_URL,
+      GEMINI_API_KEY: fileEnv.GEMINI_API_KEY,
+      GEMINI_BASE_URL: fileEnv.GEMINI_BASE_URL,
+      GEMINI_MODEL: fileEnv.GEMINI_MODEL,
+      SUPABASE_URL: fileEnv.SUPABASE_URL || fileEnv.VITE_SUPABASE_URL,
+      SUPABASE_ANON_KEY: fileEnv.SUPABASE_ANON_KEY || fileEnv.VITE_SUPABASE_ANON_KEY,
+      SUPABASE_SERVICE_ROLE_KEY: fileEnv.SUPABASE_SERVICE_ROLE_KEY,
+      AI_MONTHLY_BUDGET_USD: fileEnv.AI_MONTHLY_BUDGET_USD,
+    };
+    for (const [name, value] of Object.entries(serverEnv)) {
+      if (!process.env[name] && value) process.env[name] = value;
+    }
+
+    // Local calls deliberately use only Gemini, so its errors cannot silently
+    // fall through to a different configured provider.
+    process.env.AI_PROVIDER_ORDER = 'gemini';
+    console.info('[debug-thinking-dev-api] Local API enabled; provider pinned to Gemini.');
+
     server.middlewares.use('/api/debug-thinking', (req, res) => {
       const chunks: Buffer[] = [];
       req.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -39,11 +60,20 @@ const debugThinkingApiPlugin = (): Plugin => ({
           json(400, { error: 'Gecersiz JSON govdesi.', code: 'INVALID_BODY' });
           return;
         }
-        // .env dosyasindaki DEEPSEEK_API_KEY'i dev ortamina yukle (Vite sadece
-        // VITE_ on ekli degiskenleri expose eder; serverless modul ham process.env okur).
-        if (!process.env.DEEPSEEK_API_KEY) {
-          const fileEnv = loadEnv(process.env.NODE_ENV || 'development', process.cwd(), '');
-          if (fileEnv.DEEPSEEK_API_KEY) process.env.DEEPSEEK_API_KEY = fileEnv.DEEPSEEK_API_KEY;
+        const modeName = typeof body.mode === 'string' ? body.mode : 'debrief';
+        const missing = [
+          !process.env.GEMINI_API_KEY && 'GEMINI_API_KEY',
+          !process.env.SUPABASE_URL && 'SUPABASE_URL',
+          !process.env.SUPABASE_SERVICE_ROLE_KEY && 'SUPABASE_SERVICE_ROLE_KEY',
+        ].filter(Boolean);
+        if (missing.length > 0) {
+          const code = missing.includes('GEMINI_API_KEY') ? 'NO_API_KEY' : 'BUDGET_GUARD_UNAVAILABLE';
+          const error = missing.includes('GEMINI_API_KEY')
+            ? 'GEMINI_API_KEY is missing from the local server environment.'
+            : 'Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY locally to enable the AI budget guard.';
+          console.error(`[debug-thinking-dev-api] mode=${modeName} code=${code}; missing ${missing.join(', ')}`);
+          json(503, { error, code });
+          return;
         }
         // @ts-ignore — plain ESM serverless modulu, tip dosyasi yok
         const { handleAiRequest, checkDebriefRateLimit, extractClientIp } = await import('./api/debug-thinking.js');
@@ -52,12 +82,25 @@ const debugThinkingApiPlugin = (): Plugin => ({
           return;
         }
         try {
+          const { resolveAiAccess } = await import('./api/ai-guard.js');
+          const authorization = typeof req.headers.authorization === 'string'
+            ? req.headers.authorization
+            : undefined;
+          const access = await resolveAiAccess(authorization);
           const clientIp = typeof extractClientIp === 'function' ? extractClientIp(req) : '127.0.0.1';
-          if (typeof checkDebriefRateLimit === 'function' && !checkDebriefRateLimit(Date.now(), clientIp)) {
+          if (
+            typeof checkDebriefRateLimit === 'function' &&
+            !checkDebriefRateLimit(Date.now(), clientIp, access.tier, access.userId)
+          ) {
             json(429, { error: 'Çok fazla istek gönderildi. Lütfen bir dakika sonra tekrar dene.', code: 'RATE_LIMITED' });
             return;
           }
-          const result = await handleAiRequest(body);
+          const result = await handleAiRequest(body, undefined, {
+            ...access,
+            bypassCache: true,
+            devMode: true,
+          });
+          console.info(`[debug-thinking-dev-api] mode=${modeName} provider=gemini status=200`);
           json(200, result);
         } catch (err) {
           const code = (err as { code?: string })?.code || 'UNKNOWN';
@@ -65,17 +108,20 @@ const debugThinkingApiPlugin = (): Plugin => ({
             code === 'INVALID_BODY'
               ? 400
               : code === 'NO_API_KEY'
-                ? 500
+                ? 503
                 : code === 'RATE_LIMITED'
                   ? 429
-                  : code === 'DEEPSEEK_TIMEOUT'
-                    ? 504
-                    : 502;
+                  : code === 'AI_BUDGET_EXCEEDED'
+                    ? 429
+                    : code === 'BUDGET_GUARD_UNAVAILABLE' || code === 'BUDGET_SETTLEMENT_FAILED'
+                      ? 503
+                      : code === 'PROVIDER_TIMEOUT'
+                        ? 504
+                        : 502;
+          const error = err instanceof Error ? err.message : 'AI request failed.';
+          console.error(`[debug-thinking-dev-api] mode=${modeName} code=${code}: ${error}`);
           json(status, {
-            error:
-              code === 'INVALID_BODY' || code === 'NO_API_KEY' || code === 'RATE_LIMITED'
-                ? (err as Error).message
-                : 'Archie’ye şu anda ulaşılamıyor. Lütfen daha sonra tekrar dene.',
+            error,
             code,
           });
         }
@@ -138,9 +184,9 @@ export default defineConfig(({ command, mode }) => {
   return {
     plugins: [
       react(),
-      // Dev-only plugins (cache-bust + local /api) are untouched.
+      // Dev-only cache busting and local API middleware.
       cacheBustPlugIn(),
-      debugThinkingApiPlugin(),
+      debugThinkingApiPlugin(mode),
       // Fail prod build if any JS chunk blows the size budget.
       bundleSizeBudget(),
       // Emit dist/index.html (not index.react.html) so the artifact is deployable.

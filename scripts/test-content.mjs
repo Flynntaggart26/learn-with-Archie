@@ -11,6 +11,13 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
 
+const localStore = new Map();
+globalThis.localStorage = {
+  getItem: (key) => localStore.get(key) ?? null,
+  setItem: (key, value) => localStore.set(key, String(value)),
+  removeItem: (key) => localStore.delete(key),
+};
+
 let viteServer;
 let failures = 0;
 const results = [];
@@ -42,10 +49,19 @@ try {
   const qbMod = await viteServer.ssrLoadModule('/src/data/questionBank.ts');
   const tcMod = await viteServer.ssrLoadModule('/src/data/topicContent.ts');
   const curMod = await viteServer.ssrLoadModule('/src/data/curriculum.ts');
+  const studyStoreMod = await viteServer.ssrLoadModule('/src/lib/studyStore.ts');
 
-  const { questionBank, getBankQuestions } = qbMod;
+  const { questionBank, getBankQuestions, getRemedialQuestions } = qbMod;
   const { getTopicContent } = tcMod;
-  const { curriculumNodes } = curMod;
+  const { curriculumNodes, getTopicById, getParentTopic } = curMod;
+  const {
+    beginDetectorAssessment,
+    getMasteryDisplayPercent,
+    getLatestDetectorProgress,
+    getLatestDetectorScore,
+    recordDetectorEvaluation,
+    recordDetectorScore,
+  } = studyStoreMod;
 
   await test('questionBank is a non-empty array', async () => {
     assert.ok(Array.isArray(questionBank), 'questionBank must be an array');
@@ -95,6 +111,97 @@ try {
         assert.ok(it.question && it.explanation);
       }
     }
+  });
+
+  await test('remedial recommendations include topic-matched bank items and the generated question', async () => {
+    const similarQuestion = {
+      question: 'Yeni türev sorusu',
+      options: ['A', 'B', 'C', 'D', 'E'],
+      correctIndex: 1,
+      explanation: 'Açıklama',
+      socraticHint: 'İpucu',
+    };
+    const recommendations = getRemedialQuestions('ayt-mat-turev', similarQuestion);
+    assert.ok(recommendations.length > 1, 'expected a matched bank question and generated question');
+    assert.ok(recommendations.slice(0, -1).every((item) => item.source === 'question-bank'));
+    assert.equal(recommendations.at(-1).source, 'detector');
+    assert.equal(recommendations.at(-1).question, similarQuestion.question);
+  });
+
+  await test('latest detector score overrides mastery display and rejects stale results', async () => {
+    recordDetectorScore('ayt-mat-turev', 39);
+    assert.equal(getLatestDetectorScore('ayt-mat-turev'), 39);
+    assert.equal(getMasteryDisplayPercent('ayt-mat-turev'), 39);
+
+    recordDetectorScore('ayt-mat-turev', 70);
+    assert.equal(getMasteryDisplayPercent('ayt-mat-turev'), 70);
+    const stale = beginDetectorAssessment('ayt-mat-turev');
+    const latest = beginDetectorAssessment('ayt-mat-turev');
+    assert.equal(recordDetectorScore('ayt-mat-turev', 20, stale), false);
+    assert.equal(recordDetectorScore('ayt-mat-turev', 45, latest), true);
+    assert.equal(getMasteryDisplayPercent('ayt-mat-turev'), 45);
+  });
+
+  await test('Ses Bilgisi topic and subtopic IDs resolve to roadmap curriculum nodes', async () => {
+    const main = getTopicById('tyt-turk-ses-bilgisi');
+    assert.equal(main?.name, 'Ses Bilgisi');
+    const subtopics = [
+      'tyt-turk-ses-bilgisi-unlu-olaylari-(dusme-daralma-tureme)',
+      'tyt-turk-ses-bilgisi-unsuz-olaylari-(benzesme-yumusama-dusme-tureme)',
+    ];
+    for (const id of subtopics) {
+      const subtopic = getTopicById(id);
+      assert.ok(subtopic, `${id} must resolve`);
+      assert.equal(getParentTopic(id)?.id, main?.id);
+    }
+  });
+
+  await test('detector evaluation persists score, status, correctness and misconception', async () => {
+    const ticket = beginDetectorAssessment('ayt-mat-turev');
+    assert.equal(recordDetectorEvaluation('ayt-mat-turev', {
+      score: 55,
+      status: 'neutral',
+      isCorrect: false,
+      misconception: 'Eğim ile fonksiyon değerini karıştırıyor.',
+    }, ticket), true);
+    assert.deepEqual(getLatestDetectorProgress('ayt-mat-turev'), {
+      score: 55,
+      status: 'neutral',
+      isCorrect: false,
+      misconception: 'Eğim ile fonksiyon değerini karıştırıyor.',
+    });
+    assert.equal(getLatestDetectorScore('ayt-mat-turev'), 55);
+  });
+
+  await test('board drawing commands expand to finite shapes inside the canvas', async () => {
+    const { appendDrawingCommands, expandDrawingCommand } =
+      await viteServer.ssrLoadModule('/src/lib/boardCommands.ts');
+    const commands = [
+      { type: 'text', text: 'f(x)', x: 80, y: 120 },
+      { type: 'arrow', x1: 0, y1: 0, x2: 1000, y2: 1000 },
+      { type: 'line', x1: 10, y1: 10, x2: 20, y2: 20 },
+      { type: 'rect', x: 1, y: 1, width: 10, height: 10 },
+      { type: 'highlight', x: 1, y: 1, width: 10, height: 10 },
+      { type: 'circle', x: 500, y: 500, radius: 100 },
+      { type: 'erase', x: 0, y: 0, w: 100, h: 100 },
+      { type: 'unit_circle', angleDeg: 210, label: 'r = 1' },
+      { type: 'coordinate_plane' },
+      { type: 'formula_box', lines: ['x² + y² = 1'] },
+    ];
+    for (const command of commands) {
+      const shapes = expandDrawingCommand(command, 640, 260);
+      assert.ok(shapes.length > 0, `${command.type} draws nothing`);
+      for (const value of shapes.flatMap((shape) => Object.values(shape))) {
+        if (typeof value === 'number') assert.ok(Number.isFinite(value), `${command.type} produced ${value}`);
+      }
+    }
+    assert.deepEqual(expandDrawingCommand({ type: 'unknown' }, 640, 260), []);
+    const box = expandDrawingCommand(commands.at(-1), 640, 260);
+    assert.equal(box[0].kind, 'erase');
+    assert.deepEqual(
+      appendDrawingCommands(commands.slice(0, 2), [{ type: 'clear' }, commands[5]]),
+      [commands[5]],
+    );
   });
 
   await test('every curriculum node resolves to structured content', async () => {

@@ -28,6 +28,18 @@ const PROVIDERS = {
     cachedInputPricePerMillion: 0.037,
     walletLoadingMultiplier: 1,
   },
+  gemini: {
+    id: 'gemini',
+    model: 'gemini-3.5-flash-lite',
+    keyEnv: 'GEMINI_API_KEY',
+    baseUrlEnv: 'GEMINI_BASE_URL',
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    inputPricePerMillion: 0.3,
+    outputPricePerMillion: 2.5,
+    cachedInputPricePerMillion: 0.075,
+    walletLoadingMultiplier: 1,
+    supportsVision: true,
+  },
   deepseek: {
     id: 'deepseek',
     model: 'deepseek-flash',
@@ -42,11 +54,21 @@ const PROVIDERS = {
   },
 };
 
-const PROVIDER_TIMEOUT_MS = 7000;
-// Cheapest-first default: Groq (~10-13x cheaper than LLMTR) absorbs most traffic;
-// DeepSeek is the mid-price fallback; LLMTR is the last resort.
-// Override with AI_PROVIDER_ORDER="llmtr,groq,deepseek" (or any subset/order).
-const DEFAULT_PROVIDER_ORDER = ['groq', 'deepseek', 'llmtr'];
+// Vercel fonksiyonu 30 sn'de kesilir (vercel.json maxDuration); tüm zincir bu bütçeye sığmalı.
+const CHAIN_BUDGET_MS = 26_000;
+const MAX_PROVIDER_TIMEOUT_MS = 12_000;
+const MIN_PROVIDER_TIMEOUT_MS = 3_000;
+
+/** İlk sağlayıcıya bol süre verir, sıradaki her yedek için en az 3 sn ayırır. */
+export function providerTimeoutMs(remainingMs, providersAfter) {
+  const available = remainingMs - providersAfter * MIN_PROVIDER_TIMEOUT_MS;
+  return Math.max(MIN_PROVIDER_TIMEOUT_MS, Math.min(MAX_PROVIDER_TIMEOUT_MS, available));
+}
+
+// Gemini-first default (the only vision-capable provider): Gemini absorbs most traffic; Groq and DeepSeek remain
+// optional fallbacks, with LLMTR as the final resort.
+// Override with AI_PROVIDER_ORDER="gemini,groq,deepseek,llmtr" (or any subset/order).
+const DEFAULT_PROVIDER_ORDER = ['gemini', 'groq', 'deepseek', 'llmtr'];
 
 function configuredProviderOrder() {
   const raw = process.env.AI_PROVIDER_ORDER;
@@ -75,7 +97,7 @@ export function determineProvider(mode, messages = []) {
     return 'llmtr';
   }
 
-  return 'groq';
+  return 'gemini';
 }
 
 function getProviderKey(provider, apiKeyOverride) {
@@ -85,6 +107,27 @@ function getProviderKey(provider, apiKeyOverride) {
 
 function getProviderBaseUrl(provider) {
   return (process.env[provider.baseUrlEnv] || provider.defaultBaseUrl).replace(/\/+$/, '');
+}
+
+function getProviderRequestUrl(provider) {
+  const baseUrl = getProviderBaseUrl(provider);
+  if (/\/chat\/completions$/.test(baseUrl)) return baseUrl;
+  return `${baseUrl}/chat/completions`;
+}
+
+function sanitizeProviderLog(value) {
+  return String(value || '')
+    .replace(/AIza[A-Za-z0-9_-]+/g, '[REDACTED_GEMINI_KEY]')
+    .replace(/AQ\.[A-Za-z0-9_-]+/g, '[REDACTED_GEMINI_KEY]')
+    .replace(/(authorization["']?\s*[:=]\s*["']?Bearer\s+)[^\s"',}]+/gi, '$1[REDACTED]')
+    .replace(/([?&](?:key|api_key)=)[^&#\s]+/gi, '$1[REDACTED]');
+}
+
+function getProviderModel(provider) {
+  if (provider.id === 'gemini') {
+    return process.env.GEMINI_MODEL?.trim() || provider.model;
+  }
+  return provider.model;
 }
 
 function providerChainFor(apiKeyOverride) {
@@ -108,10 +151,15 @@ function getUsage(data) {
   };
 }
 
-function conservativePromptTokenBound(systemPrompt, messages) {
+function conservativePromptTokenBound(systemPrompt, messages, imageDataUrl) {
   const requestMessages = [{ role: 'system', content: systemPrompt }, ...messages];
+  const imageTokens = imageDataUrl ? 258 : 0;
   // UTF-8 bytes are a conservative proxy for text tokens; add framing overhead.
-  return Buffer.byteLength(JSON.stringify(requestMessages), 'utf8') + requestMessages.length * 16;
+  return (
+    Buffer.byteLength(JSON.stringify(requestMessages), 'utf8') +
+    requestMessages.length * 16 +
+    imageTokens
+  );
 }
 
 function costFor(provider, inputTokens, outputTokens, cachedTokens = 0) {
@@ -146,13 +194,36 @@ async function callProvider(provider, {
   maxTokens,
   temperature,
   apiKeyOverride,
+  imageDataUrl,
+  timeoutMs,
 }) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
-  const url = `${getProviderBaseUrl(provider)}/chat/completions`;
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const url = getProviderRequestUrl(provider);
+  const model = getProviderModel(provider);
+  const requestMessages = [...messages];
+  if (imageDataUrl) {
+    const lastUserIndex = requestMessages.findLastIndex((message) => message.role === 'user');
+    if (lastUserIndex >= 0) {
+      const lastUserMessage = requestMessages[lastUserIndex];
+      const text =
+        typeof lastUserMessage.content === 'string' ? lastUserMessage.content : '';
+      // Görsel yalnızca görsel destekleyen sağlayıcıya gider; yedek sağlayıcılar
+      // metinle devam eder ve tahtayı görmediklerini bilir.
+      requestMessages[lastUserIndex] = {
+        ...lastUserMessage,
+        content: provider.supportsVision
+          ? [
+              { type: 'text', text },
+              { type: 'image_url', image_url: { url: imageDataUrl } },
+            ]
+          : `${text}\n[Not: Öğrencinin tahta görseli iletilemedi; tahtayı gördüğünü iddia etme.]`,
+      };
+    }
+  }
   const requestBody = {
-    model: provider.model,
-    messages: [{ role: 'system', content: systemPrompt }, ...messages],
+    model,
+    messages: [{ role: 'system', content: systemPrompt }, ...requestMessages],
     temperature,
     stream: false,
   };
@@ -190,6 +261,15 @@ async function callProvider(provider, {
 
   if (!response.ok) {
     const bodyText = await response.text().catch(() => '');
+    if (process.env.NODE_ENV !== 'production') {
+      console.error('[ai-provider]', JSON.stringify({
+        provider: provider.id,
+        targetUrl: sanitizeProviderLog(url),
+        model: sanitizeProviderLog(model),
+        status: response.status,
+        apiDetail: sanitizeProviderLog(bodyText).slice(0, 1000),
+      }));
+    }
     throw normalizeApiError(provider, response.status, bodyText);
   }
 
@@ -219,8 +299,14 @@ async function callProvider(provider, {
   return { content, usage: getUsage(data) };
 }
 
-function fallbackEstimatedTokens(responseContent, systemPrompt, messages, maxTokens) {
-  const promptTokens = conservativePromptTokenBound(systemPrompt, messages);
+function fallbackEstimatedTokens(
+  responseContent,
+  systemPrompt,
+  messages,
+  maxTokens,
+  imageDataUrl,
+) {
+  const promptTokens = conservativePromptTokenBound(systemPrompt, messages, imageDataUrl);
   const outputTokenBound = Math.min(
     maxTokens,
     Buffer.byteLength(responseContent || '', 'utf8') + 16,
@@ -237,6 +323,7 @@ export async function callRoutedModel({
   temperature = 0.5,
   userId = null,
   apiKeyOverride,
+  imageDataUrl,
 }) {
   const chain = providerChainFor(apiKeyOverride);
   if (chain.length === 0) {
@@ -246,7 +333,7 @@ export async function callRoutedModel({
   }
 
   const reservationId = randomUUID();
-  const inputTokenBound = conservativePromptTokenBound(systemPrompt, messages);
+  const inputTokenBound = conservativePromptTokenBound(systemPrompt, messages, imageDataUrl);
   const reserveCostUsd = chain.reduce(
     (total, provider) => total + estimatedAttemptCost(provider, inputTokenBound, maxTokens),
     0,
@@ -271,7 +358,8 @@ export async function callRoutedModel({
   let successfulContent = null;
   let successfulProvider = null;
 
-  for (const provider of chain) {
+  const deadline = Date.now() + CHAIN_BUDGET_MS;
+  for (const [index, provider] of chain.entries()) {
     attemptedProviders.push(provider);
     try {
       const result = await callProvider(provider, {
@@ -280,12 +368,15 @@ export async function callRoutedModel({
         maxTokens,
         temperature,
         apiKeyOverride,
+        imageDataUrl,
+        timeoutMs: providerTimeoutMs(deadline - Date.now(), chain.length - index - 1),
       });
       const fallbackUsage = fallbackEstimatedTokens(
         result.content,
         systemPrompt,
         messages,
         maxTokens,
+        imageDataUrl,
       );
       const inputTokens = result.usage.inputTokens ?? fallbackUsage.inputTokens;
       const outputTokens = result.usage.outputTokens ?? fallbackUsage.outputTokens;
@@ -314,7 +405,7 @@ export async function callRoutedModel({
         mode,
         topicId,
         provider: attemptedProviders.map((item) => item.id).join('->'),
-        model: successfulProvider.model,
+        model: getProviderModel(successfulProvider),
         inputTokens: totalInputTokens,
         outputTokens: totalOutputTokens,
         costUsd: incurredCostUsd,
@@ -331,7 +422,9 @@ export async function callRoutedModel({
       mode,
       topicId,
       provider: attemptedProviders.map((item) => item.id).join('->'),
-      model: attemptedProviders.at(-1)?.model || 'unknown',
+      model: attemptedProviders.at(-1)
+        ? getProviderModel(attemptedProviders.at(-1))
+        : 'unknown',
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
       costUsd: incurredCostUsd,

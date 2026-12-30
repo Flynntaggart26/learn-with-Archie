@@ -32,10 +32,10 @@ import {
   peekPendingTeacherQuestion,
   type WrongBookEntry,
 } from '../lib/wrongBookStore';
-import { initVoiceSupport, speakTurkish, stopSpeaking } from '../lib/speech';
 import { addToSemanticCache, findSemanticCacheHit } from '../lib/semanticCache';
 import { ArchieMascot } from './ArchieMascot';
-import { Whiteboard } from './Whiteboard';
+import { Whiteboard, type WhiteboardHandle } from './Whiteboard';
+import type { DrawingCommand } from '../lib/boardCommands';
 import { getAiAuthorizationHeader } from '../lib/supabase';
 import { getTierLimits } from '../lib/userTier';
 import { getRemedialQuestions, type RemedialQuestion } from '../data/questionBank';
@@ -43,7 +43,7 @@ import {
   requestDetectorEvaluation,
   type DetectorStatus,
 } from '../lib/detectorEval';
-import { beginDetectorAssessment, recordDetectorScore } from '../lib/studyStore';
+import { beginDetectorAssessment, recordDetectorEvaluation } from '../lib/studyStore';
 import { RemedialQuestionRecommendations } from './RemedialQuestionRecommendations';
 
 type TeacherMode = 'socratic_tutor' | 'feynman_student';
@@ -63,28 +63,14 @@ interface ChatMessage {
   detectorError?: boolean;
   detectorErrorMessage?: string;
   detectorRecommendations?: RemedialQuestion[];
+  boardImageDataUrl?: string;
 }
 
-interface SpeechRecognitionAlternativeItem {
-  transcript: string;
+interface AiTeacherViewProps {
+  initialImageDataUrl?: string;
+  initialPrompt?: string;
+  onConsumeInitialImage?: () => void;
 }
-
-interface SpeechRecognitionResultEvent {
-  results: ArrayLike<ArrayLike<SpeechRecognitionAlternativeItem>>;
-}
-
-interface SpeechRecognitionInstance {
-  lang: string;
-  interimResults: boolean;
-  onstart: (() => void) | null;
-  onend: (() => void) | null;
-  onerror: (() => void) | null;
-  onresult: ((event: SpeechRecognitionResultEvent) => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
 
 const SUGGESTION_CHIPS = [
   'Üslü sayıları açıkla',
@@ -125,7 +111,11 @@ function buildWrongBookCoachingPair(entry: WrongBookEntry): [ChatMessage, ChatMe
   ];
 }
 
-export function AiTeacherView(): ReactElement {
+export function AiTeacherView({
+  initialImageDataUrl,
+  initialPrompt,
+  onConsumeInitialImage,
+}: AiTeacherViewProps): ReactElement {
   const [initialPending] = useState<WrongBookEntry | null>(() => peekPendingTeacherQuestion());
   const initialParentTopic = initialPending
     ? getParentTopic(initialPending.topicId) || getTopicById(initialPending.topicId)
@@ -146,7 +136,14 @@ export function AiTeacherView(): ReactElement {
   const energyCap = getTierLimits().dailyAiEnergy;
   const [showWhiteboard, setShowWhiteboard] = useState<boolean>(false);
   const [showWrongBookModal, setShowWrongBookModal] = useState<boolean>(false);
-  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [includeWhiteboard, setIncludeWhiteboard] = useState<boolean>(
+    Boolean(initialImageDataUrl),
+  );
+  const [attachedImageDataUrl, setAttachedImageDataUrl] = useState<string | null>(
+    initialImageDataUrl ?? null,
+  );
+  const [boardError, setBoardError] = useState<string | null>(null);
+  const [floatingChatMode, setFloatingChatMode] = useState<'expanded' | 'mini'>('expanded');
   const [lastFeynmanScore, setLastFeynmanScore] = useState<number | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
@@ -161,12 +158,26 @@ export function AiTeacherView(): ReactElement {
     }
     return [welcome];
   });
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(initialPrompt ?? '');
   const [isLoading, setIsLoading] = useState(false);
-  const [isListening, setIsListening] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const whiteboardRef = useRef<WhiteboardHandle>(null);
+  const pendingDrawingRef = useRef<DrawingCommand[]>([]);
   const msgCounterRef = useRef<number>(4);
   const isLemmy = teacherMode === 'feynman_student';
+
+  // Tahta kapalıyken gelen AI çizimi, tahta açılınca uygulanır.
+  useEffect(() => {
+    if (!showWhiteboard || pendingDrawingRef.current.length === 0) return;
+    whiteboardRef.current?.applyDrawingCommands(pendingDrawingRef.current);
+    pendingDrawingRef.current = [];
+  }, [showWhiteboard]);
+
+  useEffect(() => {
+    if (initialImageDataUrl) {
+      onConsumeInitialImage?.();
+    }
+  }, [initialImageDataUrl, onConsumeInitialImage]);
 
   const nextMsgId = (): string => {
     msgCounterRef.current += 1;
@@ -185,7 +196,6 @@ export function AiTeacherView(): ReactElement {
   const wrongBookList = getWrongBook();
 
   useEffect(() => {
-    initVoiceSupport();
     consumePendingTeacherQuestion();
     const handleStatsUpdated = (): void => {
       setAiEnergy(getAiEnergy());
@@ -194,13 +204,14 @@ export function AiTeacherView(): ReactElement {
     window.addEventListener('archie:stats-updated', handleStatsUpdated);
     return () => {
       window.removeEventListener('archie:stats-updated', handleStatsUpdated);
-      stopSpeaking();
     };
   }, []);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    // Tahta açılınca sohbet küçülür; yalnızca mesajda değil, yerleşim değişince de sona in.
+    const chat = messagesEndRef.current?.parentElement;
+    if (chat) chat.scrollTop = chat.scrollHeight;
+  }, [messages, isLoading, showWhiteboard, floatingChatMode]);
 
   const startWrongBookCoaching = (entry: WrongBookEntry): void => {
     const parent = getParentTopic(entry.topicId) || getTopicById(entry.topicId);
@@ -217,7 +228,6 @@ export function AiTeacherView(): ReactElement {
     uMsg.id = nextMsgId();
     aMsg.id = nextMsgId();
     setMessages((prev) => [...prev, uMsg, aMsg]);
-    speakTurkish(aMsg.text);
   };
 
   const handleLevelChange = (nextLevel: ExamLevel): void => {
@@ -242,47 +252,38 @@ export function AiTeacherView(): ReactElement {
     setSocraticModeKey(key);
   };
 
-  const toggleListen = (): void => {
-    setVoiceNotice(null);
-    const win = window as unknown as {
-      SpeechRecognition?: SpeechRecognitionConstructor;
-      webkitSpeechRecognition?: SpeechRecognitionConstructor;
-    };
-    const SpeechRecognitionCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
-
-    if (!SpeechRecognitionCtor) {
-      setVoiceNotice('Tarayıcınız sesli dinleme özelliğini (Web Speech API) desteklemiyor.');
-      return;
-    }
-
-    if (isListening) {
-      setIsListening(false);
-      return;
-    }
-
-    try {
-      const recognition = new SpeechRecognitionCtor();
-      recognition.lang = 'tr-TR';
-      recognition.interimResults = false;
-      recognition.onstart = () => setIsListening(true);
-      recognition.onend = () => setIsListening(false);
-      recognition.onerror = () => setIsListening(false);
-      recognition.onresult = (event: SpeechRecognitionResultEvent) => {
-        const transcript = event.results?.[0]?.[0]?.transcript;
-        if (transcript) {
-          setInput(transcript);
-        }
-      };
-      recognition.start();
-    } catch {
-      setIsListening(false);
-    }
-  };
-
-  const handleSend = async (textToSend?: string): Promise<void> => {
+  const handleSend = async (
+    textToSend?: string,
+    explicitImageDataUrl?: string,
+  ): Promise<void> => {
     const query = (textToSend ?? input).trim();
     if (!query || isLoading) return;
-    setVoiceNotice(null);
+    setBoardError(null);
+    if (explicitImageDataUrl && !whiteboardRef.current?.hasUserDrawing()) {
+      setBoardError('Tahtada şu an bir çizim görünmüyor.');
+      return;
+    }
+    let imageDataUrl = explicitImageDataUrl;
+    if (!imageDataUrl && includeWhiteboard) {
+      if (attachedImageDataUrl) {
+        imageDataUrl = attachedImageDataUrl;
+      } else {
+        if (!whiteboardRef.current?.hasUserDrawing()) {
+          setBoardError('Tahtada şu an bir çizim görünmüyor.');
+          return;
+        }
+        try {
+          imageDataUrl = await whiteboardRef.current?.exportPng();
+        } catch (error) {
+          setBoardError(error instanceof Error ? error.message : 'Tahta görseli eklenemedi.');
+          return;
+        }
+      }
+    }
+    if (!imageDataUrl && includeWhiteboard) {
+      setBoardError('Tahta tuvali hazır değil.');
+      return;
+    }
     const forceRemoteAi = import.meta.env.DEV;
 
     const activeTopicLabel = telemetry.subtopicTitle
@@ -315,15 +316,18 @@ export function AiTeacherView(): ReactElement {
       feynmanScore: feynmanBreakdown?.score,
       oystersEarned: earnedOysters > 0 ? earnedOysters : undefined,
       detectorPending: isLemmy && Boolean(telemetry.topicId),
+      boardImageDataUrl: imageDataUrl,
     };
 
-    const recentHistory = messages.slice(-6).map((m) => ({
+    const recentHistory = messages.slice(-8).map((m) => ({
       role: m.sender === 'user' ? ('user' as const) : ('assistant' as const),
       text: m.text,
     }));
 
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
+    setIncludeWhiteboard(false);
+    setAttachedImageDataUrl(null);
 
     if (isLemmy && telemetry.topicId) {
       const detectorTicket = beginDetectorAssessment(telemetry.topicId);
@@ -339,7 +343,7 @@ export function AiTeacherView(): ReactElement {
         questionContext,
         studentAnswer: query,
       }).then((evaluation) => {
-        recordDetectorScore(telemetry.topicId, evaluation.score, detectorTicket);
+        recordDetectorEvaluation(telemetry.topicId, evaluation, detectorTicket);
         const recommendations = evaluation.status === 'correct'
           ? []
           : getRemedialQuestions(telemetry.topicId, evaluation.similarQuestion);
@@ -373,6 +377,7 @@ export function AiTeacherView(): ReactElement {
 
     // 2. Zero-Cost First Check: If Feynman explanation is brief (< 45 score), respond locally in 0ms!
     if (
+      !imageDataUrl &&
       !forceRemoteAi &&
       teacherMode === 'feynman_student' &&
       feynmanBreakdown &&
@@ -387,7 +392,6 @@ export function AiTeacherView(): ReactElement {
         cached: true,
       };
       setMessages((prev) => [...prev, archieMsg]);
-      speakTurkish(localReply);
       return;
     }
 
@@ -399,7 +403,9 @@ export function AiTeacherView(): ReactElement {
       telemetry.subtopicTitle,
       query,
     ]);
-    const cachedReply = forceRemoteAi ? null : await getCachedAiResponse(cacheKey, query);
+    const cachedReply = forceRemoteAi || imageDataUrl
+      ? null
+      : await getCachedAiResponse(cacheKey, query);
     if (cachedReply) {
       const archieMsg: ChatMessage = {
         id: nextMsgId(),
@@ -409,12 +415,11 @@ export function AiTeacherView(): ReactElement {
         cached: true,
       };
       setMessages((prev) => [...prev, archieMsg]);
-      speakTurkish(cachedReply);
       return;
     }
 
     // 3b. Semantic cache: fuzzy-match similar past questions ($0 cost)
-    const semanticReply = forceRemoteAi ? null : findSemanticCacheHit(query);
+    const semanticReply = forceRemoteAi || imageDataUrl ? null : findSemanticCacheHit(query);
     if (semanticReply) {
       const archieMsg: ChatMessage = {
         id: nextMsgId(),
@@ -424,7 +429,6 @@ export function AiTeacherView(): ReactElement {
         cached: true,
       };
       setMessages((prev) => [...prev, archieMsg]);
-      speakTurkish(semanticReply);
       return;
     }
 
@@ -440,7 +444,6 @@ export function AiTeacherView(): ReactElement {
         timestamp: formatCurrentTime(),
       };
       setMessages((prev) => [...prev, archieMsg]);
-      speakTurkish(zeroEnergyReply);
       return;
     }
     setAiEnergy(getAiEnergy());
@@ -465,6 +468,7 @@ export function AiTeacherView(): ReactElement {
                 missingElements: feynmanBreakdown.missingElements,
               }
             : undefined,
+          imageDataUrl,
         }),
       });
 
@@ -477,13 +481,19 @@ export function AiTeacherView(): ReactElement {
         throw new Error(`${code}: ${message || 'AI API request failed.'}`);
       }
 
-      const data = (await res.json()) as { hint?: string; cached?: boolean };
+      const data = (await res.json()) as {
+        hint?: string;
+        cached?: boolean;
+        drawingCommands?: DrawingCommand[];
+      };
       if (typeof data.hint !== 'string' || !data.hint.trim()) {
         throw new Error('EMPTY_AI_RESPONSE: AI API returned no hint.');
       }
       const reply = data.hint;
+      const drawingCommands = Array.isArray(data.drawingCommands) ? data.drawingCommands : [];
 
-      if (!forceRemoteAi) {
+      // Önbellek yalnızca metin tutar; çizimli yanıt tekrarlanırsa çizim kaybolurdu.
+      if (!forceRemoteAi && !imageDataUrl && drawingCommands.length === 0) {
         setCachedAiResponse(cacheKey, reply);
         addToSemanticCache(query, reply);
       }
@@ -496,8 +506,16 @@ export function AiTeacherView(): ReactElement {
         cached: Boolean(data.cached),
       };
 
+      if (drawingCommands.length > 0) {
+        if (whiteboardRef.current) {
+          whiteboardRef.current.applyDrawingCommands(drawingCommands);
+        } else {
+          pendingDrawingRef.current = drawingCommands;
+          setShowWhiteboard(true);
+        }
+      }
+
       setMessages((prev) => [...prev, archieMsg]);
-      speakTurkish(reply);
     } catch (error) {
       console.error('[AiTeacherView] /api/debug-thinking request failed:', error);
       const reason = error instanceof Error ? error.message : String(error);
@@ -514,6 +532,13 @@ export function AiTeacherView(): ReactElement {
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handleSendWhiteboard = (imageDataUrl: string): Promise<void> => {
+    const prompt = teacherMode === 'feynman_student'
+      ? 'Bu tahtayı incele ve meraklı öğrenci gibi tek kısa soru sor.'
+      : 'Bu tahtayı inceleyip bir sonraki adımı Sokratik soruyla yönlendir.';
+    return handleSend(prompt, imageDataUrl);
   };
 
   return (
@@ -935,11 +960,16 @@ export function AiTeacherView(): ReactElement {
             position: 'relative',
           }}
         >
-          <Whiteboard compact />
+          <Whiteboard
+            ref={whiteboardRef}
+            compact
+            onSendImage={handleSendWhiteboard}
+            onExportError={setBoardError}
+          />
         </div>
       )}
 
-      {voiceNotice && (
+      {boardError && (
         <div
           role="status"
           style={{
@@ -949,12 +979,31 @@ export function AiTeacherView(): ReactElement {
             fontSize: '12px',
           }}
         >
-          ⚠️ {voiceNotice}
+          ⚠️ {boardError}
         </div>
       )}
 
       {/* Messages */}
-      <div className="ai-chat-body">
+      {showWhiteboard && (
+        <button
+          type="button"
+          className="ai-floating-chat-toggle"
+          onClick={() =>
+            setFloatingChatMode((current) =>
+              current === 'expanded' ? 'mini' : 'expanded',
+            )
+          }
+        >
+          {floatingChatMode === 'expanded' ? '▾ Sohbeti Küçült' : '▴ Sohbeti Aç'}
+        </button>
+      )}
+      <div
+        className={[
+          'ai-chat-body',
+          showWhiteboard ? 'ai-chat-floating' : '',
+          showWhiteboard && floatingChatMode === 'mini' ? 'ai-chat-mini' : '',
+        ].filter(Boolean).join(' ')}
+      >
         {messages.map((msg) => (
           <div key={msg.id} className={`ai-message-row ${msg.sender}`}>
             {msg.sender === 'archie' && (
@@ -964,6 +1013,20 @@ export function AiTeacherView(): ReactElement {
             )}
             <div className="ai-message-bubble">
               <p style={{ whiteSpace: 'pre-wrap' }}>{msg.text}</p>
+              {msg.boardImageDataUrl && (
+                <img
+                  src={msg.boardImageDataUrl}
+                  alt="Gönderilen tahta görseli"
+                  style={{
+                    width: '100%',
+                    maxHeight: '260px',
+                    objectFit: 'contain',
+                    borderRadius: '8px',
+                    marginTop: '8px',
+                    background: '#ffffff',
+                  }}
+                />
+              )}
               <div className="ai-msg-footer" style={{ gap: '8px', flexWrap: 'wrap' }}>
                 <span className="ai-msg-time">{msg.timestamp}</span>
                 {typeof msg.feynmanScore === 'number' && (
@@ -1011,16 +1074,6 @@ export function AiTeacherView(): ReactElement {
                     ⚡ Anlık
                   </span>
                 )}
-                {msg.sender === 'archie' && (
-                  <button
-                    type="button"
-                    className="ai-speech-btn"
-                    title="Sesli Oku (Türkçe)"
-                    onClick={() => speakTurkish(msg.text)}
-                  >
-                    🔊
-                  </button>
-                )}
               </div>
               {msg.detectorMisconception && (
                 <p style={{ margin: '8px 0 0', color: '#92400e', fontSize: '12px' }}>
@@ -1065,21 +1118,36 @@ export function AiTeacherView(): ReactElement {
       </div>
 
       {/* Input Bar */}
+      {attachedImageDataUrl && includeWhiteboard && (
+        <div style={{ padding: '8px 12px', background: 'rgba(15,23,42,0.65)' }}>
+          <img
+            src={attachedImageDataUrl}
+            alt="Ekli tahta görseli"
+            style={{ width: '100%', maxHeight: '180px', objectFit: 'contain', background: '#ffffff' }}
+          />
+        </div>
+      )}
       <form
-        className="ai-input-bar"
+        className={[
+          'ai-input-bar',
+          showWhiteboard ? 'ai-floating-input' : '',
+          showWhiteboard && floatingChatMode === 'mini' ? 'ai-floating-input-mini' : '',
+        ].filter(Boolean).join(' ')}
         onSubmit={(e) => {
           e.preventDefault();
           void handleSend();
         }}
       >
-        <button
-          type="button"
-          className={`ai-mic-btn ${isListening ? 'listening' : ''}`}
-          onClick={toggleListen}
-          title={isListening ? 'Dinleniyor...' : 'Sesli Konuş'}
-        >
-          {isListening ? '🛑' : '🎙️'}
-        </button>
+        {(showWhiteboard || attachedImageDataUrl) && (
+          <button
+            type="button"
+            className={`ai-board-attach-btn ${includeWhiteboard ? 'active' : ''}`}
+            onClick={() => setIncludeWhiteboard((current) => !current)}
+            title="Tahtayı mesaja ekle"
+          >
+            {includeWhiteboard ? 'Tahta ✓' : 'Tahtayı ekle'}
+          </button>
+        )}
         <input
           type="text"
           value={input}

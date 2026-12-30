@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState, type ReactElement } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactElement } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { ArchieMascot } from './components/ArchieMascot';
 import { Sidebar, type SidebarView } from './components/Sidebar';
@@ -52,6 +52,12 @@ export function App(): ReactElement {
   const [isLoading, setIsLoading] = useState(true);
   const [mascotState, setMascotState] = useState<MascotState>('idle');
   const [activeView, setActiveView] = useState<SidebarView>('panel');
+  const [pendingWhiteboardImage, setPendingWhiteboardImage] = useState<string | null>(null);
+  const [pendingWhiteboardPrompt, setPendingWhiteboardPrompt] = useState<string>('');
+  const consumePendingWhiteboardImage = useCallback(() => {
+    setPendingWhiteboardImage(null);
+    setPendingWhiteboardPrompt('');
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -240,9 +246,19 @@ export function App(): ReactElement {
     const removeOnlineListener = registerOnlineSyncListener(flushCallback);
 
     const handleNavigateEvent = (event: Event): void => {
-      const custom = event as CustomEvent<{ view?: SidebarView } | SidebarView>;
+      const custom = event as CustomEvent<
+        { view?: SidebarView; imageDataUrl?: string; promptText?: string } | SidebarView
+      >;
       const targetView =
         typeof custom.detail === 'string' ? custom.detail : custom.detail?.view;
+      const imageDataUrl =
+        typeof custom.detail === 'object' ? custom.detail?.imageDataUrl : undefined;
+      if (typeof imageDataUrl === 'string') {
+        setPendingWhiteboardImage(imageDataUrl);
+      }
+      if (typeof custom.detail === 'object' && typeof custom.detail?.promptText === 'string') {
+        setPendingWhiteboardPrompt(custom.detail.promptText);
+      }
       if (targetView) {
         setActiveView(targetView);
       }
@@ -337,7 +353,13 @@ export function App(): ReactElement {
             {activeView === 'timer' && <TimerView />}
             {activeView === 'shop' && <ShopView />}
             {activeView === 'profile' && <ProfileView user={user} />}
-            {activeView === 'ai-teacher' && <AiTeacherView />}
+            {activeView === 'ai-teacher' && (
+              <AiTeacherView
+                initialImageDataUrl={pendingWhiteboardImage ?? undefined}
+                initialPrompt={pendingWhiteboardPrompt || undefined}
+                onConsumeInitialImage={consumePendingWhiteboardImage}
+              />
+            )}
           </Suspense>
         </main>
       </div>

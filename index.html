@@ -237,6 +237,25 @@
       </div>
       
       <div class="selection-content" style="max-height: calc(100vh - 280px); overflow-y: auto; padding-right: 8px; display: flex; flex-direction: column; gap: 20px;">
+        <div class="selection-step teacher-beach-theme" id="teacherDurationStage">
+          <h3 class="step-title">Ders Süresi Seç</h3>
+          <div class="duration-grid" id="teacherDurationGrid">
+            <button type="button" class="duration-card" data-duration="300">
+              <strong>5 dk</strong><span>Kısa Tekrar</span>
+            </button>
+            <button type="button" class="duration-card" data-duration="600">
+              <strong>10 dk</strong><span>Pekiştirme</span>
+            </button>
+            <button type="button" class="duration-card" data-duration="2400">
+              <strong>40 dk</strong><span>Tam Ders</span>
+            </button>
+          </div>
+        </div>
+        <div id="teacherSelectionStage" style="display:none;">
+        <div class="lesson-selection-summary" id="teacherDurationSummary" style="display:none;">
+          <span>Seçilen süre: <strong id="teacherDurationLabel"></strong></span>
+          <button type="button" class="duration-change-btn" id="teacherDurationChange">Süreyi Değiştir / Geri</button>
+        </div>
         <div class="selection-step teacher-beach-theme">
           <h3 class="step-title">0️⃣ Seviye Seç</h3>
           <div class="level-toggle" id="teacherSelectionLevelToggle">
@@ -260,11 +279,12 @@
 
         <div class="selection-step teacher-beach-theme" id="teacherSubtopicStep" style="display:none;">
           <h3 class="step-title">3️⃣ Alt Konu Seç</h3>
-          <div class="topic-grid" id="teacherTopicGrid"></div>
+          <div class="topic-grid" id="teacherSubtopicGrid"></div>
           <div class="selection-actions">
             <button class="btn-secondary" id="teacherChangeTopic">← Konu Değiştir</button>
             <button class="btn-primary" id="teacherStartChatSub">Sohbete Başla →</button>
           </div>
+        </div>
         </div>
       </div>
       <img class="teacher-side-archie" src="public/images/archie/AIogretmenekrani.png" alt="Archie" width="480" height="326" loading="lazy" decoding="async" />
@@ -288,6 +308,25 @@
       </div>
 
       <div class="selection-content" style="max-height: calc(100vh - 280px); overflow-y: auto; padding-right: 8px; display: flex; flex-direction: column; gap: 20px;">
+        <div class="selection-step student-beach-theme" id="studentDurationStage">
+          <h3 class="step-title">Ders Süresi Seç</h3>
+          <div class="duration-grid" id="studentDurationGrid">
+            <button type="button" class="duration-card" data-duration="300">
+              <strong>5 dk</strong><span>Kısa Tekrar</span>
+            </button>
+            <button type="button" class="duration-card" data-duration="600">
+              <strong>10 dk</strong><span>Pekiştirme</span>
+            </button>
+            <button type="button" class="duration-card" data-duration="2400">
+              <strong>40 dk</strong><span>Tam Ders</span>
+            </button>
+          </div>
+        </div>
+        <div id="studentSelectionStage" style="display:none;">
+        <div class="lesson-selection-summary" id="studentDurationSummary" style="display:none;">
+          <span>Seçilen süre: <strong id="studentDurationLabel"></strong></span>
+          <button type="button" class="duration-change-btn" id="studentDurationChange">Süreyi Değiştir / Geri</button>
+        </div>
         <div class="selection-step teacher-beach-theme">
           <h3 class="step-title">0️⃣ Seviye Seç</h3>
           <div class="level-toggle" id="studentSelectionLevelToggle">
@@ -317,6 +356,7 @@
             <button class="btn-primary" id="studentStartChatSub">Sohbete Başla →</button>
           </div>
         </div>
+        </div>
       </div>
       <img class="student-side-lemmy" src="public/images/lemmy/chat.png" alt="Lemmy" width="480" height="339" loading="lazy" decoding="async" />
     </main>
@@ -329,15 +369,14 @@
           <h2>AI Öğretmen Koçu</h2>
           <p>Sana ders anlatır, sorularını çözer ve rehberlik eder.</p>
         </div>
+        <div class="lesson-session-bar" id="teacherLessonSessionBar" style="display:none;">
+          <span class="lesson-timer" id="teacherLessonTimer">00:00</span>
+          <button type="button" class="lesson-finish-btn" id="teacherFinishLesson">Dersi Bitir ve Değerlendir</button>
+        </div>
       </div>
       <div class="chat-mode-tabs" data-chat-mode-group="teacher" role="tablist" aria-label="AI Öğretmen araçları">
         <button type="button" class="chat-mode-tab active" data-chat-mode="chat">💬 Chat</button>
-        <button type="button" class="chat-mode-tab" data-chat-mode="voice">🎙️ Sesli Sohbet</button>
         <button type="button" class="chat-mode-tab" data-chat-mode="board">🎨 İnteraktif Tahta</button>
-      </div>
-      <div class="voice-mode-panel" id="teacherVoiceMode" hidden>
-        <button type="button" class="voice-mode-mic" id="teacherVoiceModeBtn">🎙️</button>
-        <strong>Konuşmaya başlamak için mikrofona dokun</strong><span id="teacherVoiceModeStatus">Sesli sohbet hazır</span>
       </div>
       <div class="wb-toggle-bar">
         <button type="button" class="wb-toggle" id="teacherToggle">🖊️ Tahta</button>
@@ -390,15 +429,14 @@
           <h2>Öğrenci AI</h2>
           <p>Seni dinler, notlarını takip eder ve çalışma önerileri sunar.</p>
         </div>
+        <div class="lesson-session-bar" id="studentLessonSessionBar" style="display:none;">
+          <span class="lesson-timer" id="studentLessonTimer">00:00</span>
+          <button type="button" class="lesson-finish-btn" id="studentFinishLesson">Dersi Bitir ve Değerlendir</button>
+        </div>
       </div>
       <div class="chat-mode-tabs" data-chat-mode-group="student" role="tablist" aria-label="Öğrenci AI araçları">
         <button type="button" class="chat-mode-tab active" data-chat-mode="chat">💬 Chat</button>
-        <button type="button" class="chat-mode-tab" data-chat-mode="voice">🎙️ Sesli Sohbet</button>
         <button type="button" class="chat-mode-tab" data-chat-mode="board">🎨 İnteraktif Tahta</button>
-      </div>
-      <div class="voice-mode-panel" id="studentVoiceMode" hidden>
-        <button type="button" class="voice-mode-mic" id="studentVoiceModeBtn">🎙️</button>
-        <strong>Konuşmaya başlamak için mikrofona dokun</strong><span id="studentVoiceModeStatus">Sesli sohbet hazır</span>
       </div>
       <div class="wb-toggle-bar">
         <button type="button" class="wb-toggle" id="studentToggle">🖊️ Tahta</button>
@@ -485,6 +523,7 @@
           <div class="quiz-progress-bar"><div class="quiz-progress-fill" id="quizProgressBar"></div></div>
           <span class="quiz-progress-text" id="quizProgressText">1 / 5</span>
         </div>
+        <div class="quiz-question-source" id="quizQuestionSource"></div>
         <div class="quiz-question" id="quizQuestion"></div>
         <div class="quiz-options" id="quizOptions"></div>
         <div class="quiz-confidence" id="quizConfidence">
@@ -529,7 +568,6 @@
           <h2>Günlük Planlayıcı</h2>
           <p>Günlerini düzenle, rutinini planla ve hedeflerine adım adım ulaş.</p>
         </div>
-        <button class="tutor-open-btn" id="tutorOpenBtn">🤖 AI Tutor</button>
       </div>
 
       <div class="planner-quote" id="plannerQuote">
@@ -663,63 +701,6 @@
         </form>
       </section>
 
-      <div class="tutor-panel" id="tutorPanel" style="display:none;">
-        <div class="tutor-header">
-          <span class="tutor-avatar">🤖</span>
-          <div class="tutor-header-text">
-            <h3>AI Tutor Koç</h3>
-            <p>Birlikte soru çözelim! Takıldığın yeri yaz veya tahtada göster.</p>
-          </div>
-          <button class="tutor-close-btn" id="tutorCloseBtn">✕</button>
-        </div>
-        <div class="wb-toggle-bar">
-          <button type="button" class="wb-toggle" id="tutorToggle">🖊️ Tahta</button>
-        </div>
-        <div class="whiteboard-box sky-board-box" id="tutorBoardBox" style="display:none;">
-          <canvas id="tutorBoard" class="whiteboard sky-board"></canvas>
-          <div class="wb-beach-bar">
-            <div class="wb-tools" id="tutorTools">
-              <button type="button" class="wb-tool active" data-tool="pen" title="Kalem">✏️</button>
-              <button type="button" class="wb-tool" data-tool="line" title="Doğru çizgi">📏</button>
-              <button type="button" class="wb-tool" data-tool="circle" title="Daire">⭕</button>
-              <button type="button" class="wb-tool" data-tool="rect" title="Dikdörtgen">▭</button>
-              <button type="button" class="wb-tool" data-tool="triangle" title="Üçgen">🔺</button>
-              <button type="button" class="wb-tool" data-tool="eraser" title="Silgi">🧽</button>
-            </div>
-          <div class="wb-theme-settings" style="position:relative;">
-            <button type="button" class="wb-theme-btn wb-settings-btn" title="Tahta Arka Planı" aria-haspopup="true" aria-expanded="false">🖼️</button>
-            <div class="wb-theme-dropdown" role="menu" style="display:none;position:absolute;bottom:100%;right:0;margin-bottom:8px;min-width:190px;background:var(--card-bg);border:1px solid var(--border);border-radius:12px;box-shadow:var(--shadow-lg);padding:8px;z-index:100;">
-              <button type="button" class="wb-theme-option" data-theme="default" role="menuitem" style="width:100%;display:flex;align-items:center;gap:10px;padding:10px 12px;background:none;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;color:var(--text);text-align:left;">⬜ Beyaz Tahta</button>
-              <button type="button" class="wb-theme-option" data-theme="sahil" role="menuitem" style="width:100%;display:flex;align-items:center;gap:10px;padding:10px 12px;background:none;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;color:var(--text);text-align:left;">🏖️ Gerçekçi Sahil</button>
-              <button type="button" class="wb-theme-option" data-theme="karatahta" role="menuitem" style="width:100%;display:flex;align-items:center;gap:10px;padding:10px 12px;background:none;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;color:var(--text);text-align:left;">🏫 Klasik Kara Tahta</button>
-            </div>
-          </div>
-          <div class="whiteboard-toolbar">
-            <span class="wb-title">🤍 Beyaz Tahta</span>
-            <div class="wb-controls">
-              <label class="wb-color" title="Koyu" style="background:#1e293b"><input type="radio" name="tutorColor" value="#1e293b" checked></label>
-              <label class="wb-color" title="Beyaz (kara tahta için)" style="background:#ffffff;border:1px solid #cbd5e1"><input type="radio" name="tutorColor" value="#ffffff"></label>
-                <label class="wb-color" title="Sarı" style="background:#f59e0b"><input type="radio" name="tutorColor" value="#f59e0b"></label>
-                <label class="wb-color" title="Mavi" style="background:#0284c7"><input type="radio" name="tutorColor" value="#0284c7"></label>
-                <label class="wb-color" title="Yeşil" style="background:#059669"><input type="radio" name="tutorColor" value="#059669"></label>
-                <label class="wb-color" title="Kırmızı" style="background:#dc2626"><input type="radio" name="tutorColor" value="#dc2626"></label>
-                <button type="button" class="wb-clear" id="tutorClear">Temizle</button>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="tutor-suggests">
-          <button class="tutor-suggest" data-txt="Bana plan öner">📅 Plan öner</button>
-          <button class="tutor-suggest" data-txt="Türev anlatır mısın?">📈 Türev</button>
-          <button class="tutor-suggest" data-txt="Denklem çözelim">🧮 Denklem</button>
-          <button class="tutor-suggest" data-txt="Motivasyon ver">💪 Motivasyon</button>
-        </div>
-        <div class="chat-messages tutor-messages" id="tutorMessages"></div>
-        <form class="chat-input" id="tutorForm">
-          <input type="text" id="tutorInput" placeholder="Bir soru yaz, birlikte çözelim..." autocomplete="off">
-          <button type="submit">Gönder</button>
-</form>
-      </div>
     </main>
 
     <!-- Profile Section -->

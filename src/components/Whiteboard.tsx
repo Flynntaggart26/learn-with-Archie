@@ -3,12 +3,20 @@ import {
   useState,
   useEffect,
   useCallback,
+  forwardRef,
+  useImperativeHandle,
   type ReactElement,
   type CSSProperties,
   type MouseEvent,
   type PointerEvent,
   type TouchEvent,
 } from 'react';
+import {
+  appendDrawingCommands,
+  expandDrawingCommand,
+  type BoardShape,
+  type DrawingCommand,
+} from '../lib/boardCommands';
 
 type Tool = 'pen' | 'eraser';
 type Theme = 'white' | 'sahil' | 'karatahta';
@@ -27,8 +35,20 @@ interface Stroke {
 
 export interface WhiteboardProps {
   onBackgroundChange?: (theme: Theme) => void;
+  onSendImage?: (dataUrl: string) => void | Promise<void>;
+  onExportError?: (message: string) => void;
   compact?: boolean;
 }
+
+export interface WhiteboardHandle {
+  exportPng(): Promise<string>;
+  hasUserDrawing(): boolean;
+  applyDrawingCommands(commands: DrawingCommand[]): void;
+  clearAiDrawings(): void;
+  undoAiDrawing(): void;
+}
+
+const MAX_EXPORT_DATA_URL_BYTES = 5 * 1024 * 1024;
 
 function drawStrokeOnContext(ctx: CanvasRenderingContext2D, stroke: Stroke): void {
   ctx.save();
@@ -61,7 +81,84 @@ function drawStrokeOnContext(ctx: CanvasRenderingContext2D, stroke: Stroke): voi
   ctx.restore();
 }
 
-export function Whiteboard({ onBackgroundChange, compact = false }: WhiteboardProps): ReactElement {
+function drawShape(ctx: CanvasRenderingContext2D, shape: BoardShape): void {
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  if (shape.kind === 'erase') {
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillRect(shape.x, shape.y, shape.w, shape.h);
+    ctx.restore();
+    return;
+  }
+
+  ctx.strokeStyle = shape.color;
+  ctx.fillStyle = shape.color;
+  if (shape.kind === 'text') {
+    ctx.font = `700 ${shape.size}px sans-serif`;
+    // Yazının arkasındaki AI çizgilerini sil ki etiket okunsun.
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fillRect(shape.x - 3, shape.y - shape.size * 0.85 - 3, ctx.measureText(shape.text).width + 6, shape.size * 1.1 + 6);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillText(shape.text, shape.x, shape.y);
+  } else if (shape.kind === 'highlight') {
+    ctx.globalAlpha = 0.28;
+    ctx.fillRect(shape.x, shape.y, shape.w, shape.h);
+  } else {
+    ctx.lineWidth = shape.lineWidth;
+    ctx.beginPath();
+    if (shape.kind === 'circle') {
+      ctx.arc(shape.x, shape.y, shape.r, 0, Math.PI * 2);
+    } else if (!('x1' in shape)) {
+      ctx.rect(shape.x, shape.y, shape.w, shape.h);
+    } else {
+      ctx.moveTo(shape.x1, shape.y1);
+      ctx.lineTo(shape.x2, shape.y2);
+      if (shape.kind === 'arrow') {
+        const angle = Math.atan2(shape.y2 - shape.y1, shape.x2 - shape.x1);
+        const head = Math.max(10, shape.lineWidth * 3);
+        for (const side of [-1, 1]) {
+          ctx.moveTo(shape.x2, shape.y2);
+          ctx.lineTo(
+            shape.x2 - head * Math.cos(angle + (side * Math.PI) / 6),
+            shape.y2 - head * Math.sin(angle + (side * Math.PI) / 6),
+          );
+        }
+      }
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// AI katmanı ayrı tuvalde çizilir: AI'nın silme komutu yalnızca kendi çizimlerini
+// etkiler, öğrencinin çizgilerine dokunmaz.
+function drawAiLayer(
+  ctx: CanvasRenderingContext2D,
+  commands: DrawingCommand[],
+  width: number,
+  height: number,
+  dark: boolean,
+): void {
+  if (commands.length === 0) return;
+  const layer = document.createElement('canvas');
+  layer.width = width;
+  layer.height = height;
+  const layerContext = layer.getContext('2d');
+  if (!layerContext) return;
+  for (const command of commands) {
+    for (const shape of expandDrawingCommand(command, width, height, dark)) {
+      drawShape(layerContext, shape);
+    }
+  }
+  ctx.drawImage(layer, 0, 0);
+}
+
+export const Whiteboard = forwardRef<WhiteboardHandle, WhiteboardProps>(
+  function Whiteboard(
+    { onBackgroundChange, onSendImage, onExportError, compact = false },
+    ref,
+  ): ReactElement {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -72,6 +169,8 @@ export function Whiteboard({ onBackgroundChange, compact = false }: WhiteboardPr
   const [strokes, setStrokes] = useState<Stroke[]>([]);
   const [currentStroke, setCurrentStroke] = useState<Stroke | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [aiDrawingCommands, setAiDrawingCommands] = useState<DrawingCommand[]>([]);
 
   const colors = ['#1e293b', '#f59e0b', '#0284c7', '#059669', '#dc2626'];
 
@@ -95,7 +194,8 @@ export function Whiteboard({ onBackgroundChange, compact = false }: WhiteboardPr
     if (currentStroke) {
       drawStrokeOnContext(ctx, currentStroke);
     }
-  }, [strokes, currentStroke]);
+    drawAiLayer(ctx, aiDrawingCommands, canvas.width, canvas.height, activeBg === 'karatahta');
+  }, [strokes, currentStroke, aiDrawingCommands, activeBg]);
 
   const redrawRef = useRef(redraw);
   useEffect(() => {
@@ -208,6 +308,77 @@ export function Whiteboard({ onBackgroundChange, compact = false }: WhiteboardPr
   const clearBoard = () => {
     setStrokes([]);
     setCurrentStroke(null);
+    setAiDrawingCommands([]);
+  };
+
+  const clearAiDrawings = useCallback(() => {
+    setAiDrawingCommands([]);
+  }, []);
+
+  const undoAiDrawing = useCallback(() => {
+    setAiDrawingCommands((previous) =>
+      previous.length > 0 ? previous.slice(0, -1) : previous,
+    );
+  }, []);
+
+  const applyDrawingCommands = useCallback((commands: DrawingCommand[]) => {
+    if (!Array.isArray(commands) || commands.length === 0) return;
+    setAiDrawingCommands((previous) => appendDrawingCommands(previous, commands));
+  }, []);
+
+  const exportPng = useCallback(async (): Promise<string> => {
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      throw new Error('Tahta tuvali hazır değil.');
+    }
+
+    const scale = Math.min(1, 1600 / canvas.width, 1200 / canvas.height);
+    const outputWidth = Math.max(1, Math.floor(canvas.width * scale));
+    const outputHeight = Math.max(1, Math.floor(canvas.height * scale));
+    const outputCanvas = document.createElement('canvas');
+    outputCanvas.width = outputWidth;
+    outputCanvas.height = outputHeight;
+    const outputContext = outputCanvas.getContext('2d');
+    if (!outputContext) {
+      throw new Error('Tahta görseli oluşturulamadı.');
+    }
+
+    // Kara tahtada açık renkli çizimler beyaz zeminde kaybolur.
+    outputContext.fillStyle = activeBg === 'karatahta' ? '#1f2937' : '#ffffff';
+    outputContext.fillRect(0, 0, outputWidth, outputHeight);
+    outputContext.drawImage(canvas, 0, 0, outputWidth, outputHeight);
+    const dataUrl = outputCanvas.toDataURL('image/png');
+    // Data URL yalnızca ASCII içerir: karakter sayısı bayt sayısına eşittir.
+    if (dataUrl.length > MAX_EXPORT_DATA_URL_BYTES) {
+      throw new Error('Tahta görseli 5 MB sınırını aştı.');
+    }
+    return dataUrl;
+  }, [activeBg]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      exportPng,
+      hasUserDrawing: () => strokes.some((stroke) => stroke.type === 'pen'),
+      applyDrawingCommands,
+      clearAiDrawings,
+      undoAiDrawing,
+    }),
+    [exportPng, strokes, applyDrawingCommands, clearAiDrawings, undoAiDrawing],
+  );
+
+  const sendBoardImage = async (): Promise<void> => {
+    if (!onSendImage || isExporting) return;
+    setIsExporting(true);
+    try {
+      const dataUrl = await exportPng();
+      await onSendImage(dataUrl);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Tahta görseli gönderilemedi.';
+      onExportError?.(message);
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   const selectTheme = (theme: Theme) => {
@@ -396,6 +567,66 @@ export function Whiteboard({ onBackgroundChange, compact = false }: WhiteboardPr
           ))}
         </div>
 
+        {onSendImage && (
+          <>
+            {aiDrawingCommands.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={undoAiDrawing}
+                  title="AI çizimini geri al"
+                  style={{
+                    padding: '7px 8px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--muted)',
+                    background: 'var(--canvas)',
+                    color: 'var(--text)',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  AI Geri Al
+                </button>
+                <button
+                  type="button"
+                  onClick={clearAiDrawings}
+                  title="AI çizimlerini temizle"
+                  style={{
+                    padding: '7px 8px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--muted)',
+                    background: 'var(--canvas)',
+                    color: 'var(--text)',
+                    fontSize: '12px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  AI Temizle
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => void sendBoardImage()}
+              disabled={isExporting}
+              style={{
+                marginLeft: 'auto',
+                padding: '7px 10px',
+                borderRadius: '8px',
+                border: '1px solid var(--accent)',
+                background: 'var(--accent)',
+                color: 'var(--canvas)',
+                fontSize: '12px',
+                fontWeight: 700,
+                cursor: isExporting ? 'not-allowed' : 'pointer',
+                opacity: isExporting ? 0.65 : 1,
+              }}
+            >
+              {isExporting ? 'Gönderiliyor…' : 'Tahtayı Gönder'}
+            </button>
+          </>
+        )}
+
         <div className="whiteboard-settings" style={{ position: 'relative', marginLeft: 'auto' }}>
           <button
             type="button"
@@ -550,4 +781,4 @@ export function Whiteboard({ onBackgroundChange, compact = false }: WhiteboardPr
       </div>
     </div>
   );
-}
+});

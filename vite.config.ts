@@ -26,6 +26,9 @@ const debugThinkingApiPlugin = (mode: string): Plugin => ({
     const serverEnv: Record<string, string | undefined> = {
       GROQ_API_KEY: fileEnv.GROQ_API_KEY,
       GROQ_BASE_URL: fileEnv.GROQ_BASE_URL,
+      GEMINI_API_KEY: fileEnv.GEMINI_API_KEY,
+      GEMINI_BASE_URL: fileEnv.GEMINI_BASE_URL,
+      GEMINI_MODEL: fileEnv.GEMINI_MODEL,
       SUPABASE_URL: fileEnv.SUPABASE_URL || fileEnv.VITE_SUPABASE_URL,
       SUPABASE_ANON_KEY: fileEnv.SUPABASE_ANON_KEY || fileEnv.VITE_SUPABASE_ANON_KEY,
       SUPABASE_SERVICE_ROLE_KEY: fileEnv.SUPABASE_SERVICE_ROLE_KEY,
@@ -35,10 +38,10 @@ const debugThinkingApiPlugin = (mode: string): Plugin => ({
       if (!process.env[name] && value) process.env[name] = value;
     }
 
-    // Local calls deliberately use only Groq, so its errors cannot silently
+    // Local calls deliberately use only Gemini, so its errors cannot silently
     // fall through to a different configured provider.
-    process.env.AI_PROVIDER_ORDER = 'groq';
-    console.info('[debug-thinking-dev-api] Local API enabled; provider pinned to Groq.');
+    process.env.AI_PROVIDER_ORDER = 'gemini';
+    console.info('[debug-thinking-dev-api] Local API enabled; provider pinned to Gemini.');
 
     server.middlewares.use('/api/debug-thinking', (req, res) => {
       const chunks: Buffer[] = [];
@@ -59,14 +62,14 @@ const debugThinkingApiPlugin = (mode: string): Plugin => ({
         }
         const modeName = typeof body.mode === 'string' ? body.mode : 'debrief';
         const missing = [
-          !process.env.GROQ_API_KEY && 'GROQ_API_KEY',
+          !process.env.GEMINI_API_KEY && 'GEMINI_API_KEY',
           !process.env.SUPABASE_URL && 'SUPABASE_URL',
           !process.env.SUPABASE_SERVICE_ROLE_KEY && 'SUPABASE_SERVICE_ROLE_KEY',
         ].filter(Boolean);
         if (missing.length > 0) {
-          const code = missing.includes('GROQ_API_KEY') ? 'NO_API_KEY' : 'BUDGET_GUARD_UNAVAILABLE';
-          const error = missing.includes('GROQ_API_KEY')
-            ? 'GROQ_API_KEY is missing from the local server environment.'
+          const code = missing.includes('GEMINI_API_KEY') ? 'NO_API_KEY' : 'BUDGET_GUARD_UNAVAILABLE';
+          const error = missing.includes('GEMINI_API_KEY')
+            ? 'GEMINI_API_KEY is missing from the local server environment.'
             : 'Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY locally to enable the AI budget guard.';
           console.error(`[debug-thinking-dev-api] mode=${modeName} code=${code}; missing ${missing.join(', ')}`);
           json(503, { error, code });
@@ -97,7 +100,7 @@ const debugThinkingApiPlugin = (mode: string): Plugin => ({
             bypassCache: true,
             devMode: true,
           });
-          console.info(`[debug-thinking-dev-api] mode=${modeName} provider=groq status=200`);
+          console.info(`[debug-thinking-dev-api] mode=${modeName} provider=gemini status=200`);
           json(200, result);
         } catch (err) {
           const code = (err as { code?: string })?.code || 'UNKNOWN';

@@ -27,7 +27,7 @@ compatible request shape:
 - API key environment variable: `GEMINI_API_KEY`
 - Base URL environment variable: `GEMINI_BASE_URL`
 - Model environment variable: `GEMINI_MODEL`
-- Default model: `gemini-2.5-flash`
+- Default model: `gemini-3.5-flash-lite`
 
 The provider entry owns the model and environment variable names. The existing
 router continues to build `/chat/completions` requests, attach the Bearer
@@ -58,7 +58,7 @@ browser bundle. The local middleware checks `GEMINI_API_KEY`, returns a clear
 ```dotenv
 GEMINI_API_KEY=your-gemini-api-key
 GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
 ## Detector Compatibility

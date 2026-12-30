@@ -62,6 +62,10 @@ export {
   getAquarium,
   saveAquarium,
   STORAGE_KEYS,
+  QUESTION_BANK,
+  buildHybridExamQuestions,
+  expandAiBoardCommand,
+  formatLegacyLatexText,
 };
 `;
 writeFileSync('__test_ecosystem_gen.mjs', src + EXPORTS, 'utf8');
@@ -172,8 +176,8 @@ try {
     questionContext: '',
     studentAnswer: 'Değişim oranı.',
   });
-  pass('legacy Lemmy chat calls the API in feynman_student mode', studentReply === 'Canlı AI yanıtı' && capturedAiRequests[0].url === '/api/debug-thinking' && capturedAiRequests[0].body.mode === 'feynman_student' && capturedAiRequests[0].body.feynmanPreScore.score === 20);
-  pass('legacy Archie chat calls the API in socratic_tutor mode', teacherReply === 'Canlı AI yanıtı' && capturedAiRequests[1].body.mode === 'socratic_tutor');
+  pass('legacy Lemmy chat calls the API in feynman_student mode', studentReply?.hint === 'Canlı AI yanıtı' && capturedAiRequests[0].url === '/api/debug-thinking' && capturedAiRequests[0].body.mode === 'feynman_student' && capturedAiRequests[0].body.feynmanPreScore.score === 20);
+  pass('legacy Archie chat calls the API in socratic_tutor mode', teacherReply?.hint === 'Canlı AI yanıtı' && capturedAiRequests[1].body.mode === 'socratic_tutor');
   pass('legacy detector sends topic and answer to detector_eval', detectorReply.score === 55 && capturedAiRequests[2].body.mode === 'detector_eval' && capturedAiRequests[2].body.studentAnswer === 'Değişim oranı.');
   const recommendations = detectorFeedbackText('ayt-turev', {
     score: 35,
@@ -189,6 +193,51 @@ try {
     },
   });
   pass('legacy detector feedback includes bank and generated practice questions', recommendations.includes('Soru bankası:') && recommendations.includes('Yeni bir türev sorusu'));
+
+  // Hibrit sınav: hazır sorular önce, eksik AI'dan, AI yoksa yedekten.
+  const { QUESTION_BANK, buildHybridExamQuestions, expandAiBoardCommand, formatLegacyLatexText } = mod;
+  const examRequests = [];
+  globalThis.fetch = async (url, options) => {
+    const body = JSON.parse(options.body);
+    examRequests.push(body);
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({
+        questions: Array.from({ length: body.count }, (_, i) => ({
+          prompt: `AI sorusu ${i}`, options: ['A', 'B', 'C', 'D'], answerIndex: i === 0 ? 9 : 1, explanation: '',
+        })),
+      }),
+    };
+  };
+  const fullBank = Object.keys(QUESTION_BANK).find((key) => QUESTION_BANK[key].length >= 5);
+  const fromBank = await buildHybridExamQuestions(fullBank, [], 5);
+  pass('topic with a full bank never calls the AI', examRequests.length === 0 && fromBank.length === 5 && fromBank.every((q) => q.source === 'ready'));
+  const noBank = getAllTopics().find((topic) => !QUESTION_BANK[topic.id]);
+  const mixed = await buildHybridExamQuestions(noBank.id, ['Eksik nokta'], 5);
+  pass('topic without a bank asks the AI for that topic', examRequests[0]?.topicId === noBank.id && examRequests[0].count === 5 && examRequests[0].weakSubtopics[0] === 'Eksik nokta');
+  pass('AI questions with a bad answer key are replaced by backups', mixed.length === 5 && mixed.filter((q) => q.source === 'ai').length === 4);
+  const originalConsoleError = console.error;
+  console.error = () => {};
+  globalThis.fetch = async () => { throw new Error('offline'); };
+  const offline = await buildHybridExamQuestions(noBank.id, [], 5);
+  console.error = originalConsoleError;
+  pass('quiz still has questions when the AI is offline', offline.length >= 3 && offline.every((q) => q.source === 'ready'));
+
+  // Tahta: AI komutları temel şekillere açılır.
+  const box = expandAiBoardCommand({ type: 'formula_box', lines: ['x² + y² = 1'] }, 800, 400);
+  pass('formula box clears its background before drawing, not after', box[0].type === 'eraseRect' && box.at(-1).type === 'aiText');
+  const arrow = expandAiBoardCommand({ type: 'arrow', from: [0, 0], to: [500, 1000] }, 800, 400)[0];
+  pass('arrow accepts from/to and scales to the canvas', arrow.x2 === 400 && arrow.y2 === 400);
+  const dark = expandAiBoardCommand({ type: 'text', x: 0, y: 0, text: 'a', color: '#1e293b' }, 800, 400, true)[0];
+  pass('dark ink turns light on a dark board', dark.color === '#f8fafc');
+  const inside = [[800, 260], [340, 260], [1200, 500]].every(([w, h]) =>
+    expandAiBoardCommand({ type: 'unit_circle', angleDeg: 45 }, w, h)
+      .filter((s) => s.type === 'circle')
+      .every((s) => s.x - s.r >= 0 && s.x + s.r <= w && s.y - s.r >= 0 && s.y + s.r <= h));
+  pass('unit circle fits the board at every size', inside);
+  pass('formatted replies keep line breaks', formatLegacyLatexText('1. adım: $x^2$\n2. adım') === '1. adım: x²\n2. adım');
 } finally {
   globalThis.fetch = originalFetch;
 }

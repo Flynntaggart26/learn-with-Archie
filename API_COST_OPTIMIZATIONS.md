@@ -8,7 +8,7 @@ All optimizations have been implemented to achieve an estimated **70-85% reducti
 
 ## Provider routing and monthly budget guard
 
-The API route supports server-side routing across LLMTR Qwen 3.5 4B, Groq GPT-OSS 20B, and DeepSeek Flash. To minimize cost, the default provider order is **cheapest-first: Groq → DeepSeek → LLMTR** for every mode; temporary provider failures fall through the same chain. Set `AI_PROVIDER_ORDER` (e.g. `llmtr,groq,deepseek`) to restore quality-first routing or restrict providers.
+The API route supports server-side routing across Gemini 3.5 Flash Lite, LLMTR Qwen 3.5 4B, Groq GPT-OSS 20B, and DeepSeek Flash. To minimize cost, the default provider order is **Gemini → Groq → DeepSeek → LLMTR** for every mode; temporary provider failures fall through the same chain. Set `AI_PROVIDER_ORDER` (e.g. `gemini,groq,deepseek,llmtr`) to restrict or reorder providers.
 
 Before calling a provider, the API reserves a conservative estimate against a global monthly ceiling. Supabase functions serialize reservations so concurrent requests cannot all pass the same remaining balance. Successful calls settle against provider-reported token usage; uncertain failed attempts are conservatively charged. The default ceiling is $50 and `AI_MONTHLY_BUDGET_USD` can lower it, with values above $50 capped.
 
@@ -18,7 +18,7 @@ Provider model IDs and per-token rates are maintained in `api/provider-router.js
 
 1. Apply `supabase/migrations/20261024_ai_provider_budget.sql` in the Supabase SQL editor.
 2. Add `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` to Vercel environment variables. Keep the service role key server-only; never use a `VITE_` prefix.
-3. Add at least one provider key: `LLMTR_API_KEY`, `GROQ_API_KEY`, or `DEEPSEEK_API_KEY`.
+3. Add at least one provider key: `GEMINI_API_KEY`, `LLMTR_API_KEY`, `GROQ_API_KEY`, or `DEEPSEEK_API_KEY`.
 4. Optionally set `AI_MONTHLY_BUDGET_USD` to a value from $10 to $50. The default is $50.
 
 If the monthly guard is not configured or its migration is unavailable, uncached AI requests fail closed rather than spending without a cap. Cached replies and local quizzes remain available.

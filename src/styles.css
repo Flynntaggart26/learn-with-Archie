@@ -3188,6 +3188,7 @@ body {
   display: flex;
   flex-direction: column;
   height: calc(100vh - 160px);
+  min-height: 600px;
   overflow: hidden;
 }
 
@@ -3215,6 +3216,67 @@ body {
   display: flex;
   flex-direction: column;
   gap: 1rem;
+}
+
+#root .ai-floating-chat-toggle {
+  position: fixed;
+  right: 28px;
+  bottom: 310px;
+  z-index: 82;
+  border: 1px solid rgba(0, 216, 246, 0.45);
+  border-radius: 999px;
+  background: #0f172a;
+  color: #67e8f9;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#root .ai-chat-floating {
+  position: fixed;
+  right: 28px;
+  bottom: 86px;
+  z-index: 80;
+  width: min(390px, calc(100vw - 56px));
+  height: 220px;
+  border: 1px solid rgba(0, 216, 246, 0.32);
+  border-radius: 14px;
+  background: rgba(7, 15, 30, 0.96);
+  box-shadow: 0 16px 40px rgba(2, 8, 23, 0.45);
+  padding: 12px;
+}
+
+#root .ai-chat-mini {
+  width: 210px;
+  height: 44px;
+  overflow: hidden;
+  padding: 8px 12px;
+  bottom: 86px;
+}
+
+#root .ai-chat-mini .ai-message-row {
+  display: none;
+}
+
+/* Küçük avatarlarda maskot yazısı mesajların üstüne biniyordu; aria-label duruyor. */
+#root .ai-teacher-container .archie-mascot-label {
+  display: none;
+}
+
+#root .ai-input-bar.ai-floating-input {
+  position: fixed;
+  right: 28px;
+  bottom: 28px;
+  z-index: 81;
+  width: min(390px, calc(100vw - 56px));
+  border-radius: 14px;
+  background: rgba(7, 15, 30, 0.98);
+  padding: 8px;
+}
+
+#root .ai-input-bar.ai-floating-input-mini {
+  display: none;
 }
 
 #root .ai-message-row {
@@ -3291,21 +3353,26 @@ body {
   background: rgba(7, 15, 30, 0.5);
 }
 
-#root .ai-mic-btn {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+#root .ai-board-attach-btn {
+  background: rgba(0, 216, 246, 0.12);
+  border: 1px solid rgba(0, 216, 246, 0.45);
   border-radius: 12px;
-  font-size: 1.2rem;
-  padding: 8px 12px;
+  color: #00D8F6;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 8px 10px;
   cursor: pointer;
+  white-space: nowrap;
 }
-#root .ai-mic-btn.listening {
-  background: #ff5864;
-  color: #fff;
+
+#root .ai-board-attach-btn.active {
+  background: #00D8F6;
+  color: #070F1E;
 }
 
 #root .ai-input-bar input {
   flex: 1;
+  min-width: 0;
   background: rgba(7, 15, 30, 0.8);
   border: 1px solid rgba(148, 163, 184, 0.2);
   border-radius: 12px;
@@ -3358,6 +3425,24 @@ body {
   border-radius: 14px;
   margin-bottom: 1.5rem;
   overflow: hidden;
+}
+
+#root .study-floating-chat {
+  position: relative;
+  border-top: 1px solid rgba(0, 216, 246, 0.18);
+  background: rgba(7, 15, 30, 0.96);
+}
+
+#root .study-floating-chat-toggle {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: #67e8f9;
+  padding: 8px 12px;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 #root .whiteboard-drawer-header {

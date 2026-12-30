@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties, type ReactElement } from 'react';
+import { useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import {
   getTopicById,
   getTopicsByLevel,
@@ -20,7 +20,7 @@ import {
   masteryColor,
   beginDetectorAssessment,
   recordAttempt,
-  recordDetectorScore,
+  recordDetectorEvaluation,
   recordReview,
 } from '../lib/studyStore';
 import { CLASS_ICONS } from '../lib/plannerStore';
@@ -36,8 +36,6 @@ import {
 } from '../lib/aiRouter';
 import {
   getBankQuestions,
-  getRemedialQuestions,
-  type RemedialQuestion,
 } from '../data/questionBank';
 import StudyContentPanel from './StudyContentPanel';
 import { addToSemanticCache, findSemanticCacheHit } from '../lib/semanticCache';
@@ -52,14 +50,13 @@ import {
   type WrongBookEntry,
 } from '../lib/wrongBookStore';
 import { awardWeakQuizOysters } from '../lib/feynmanEngine';
-import { Whiteboard } from './Whiteboard';
+import { Whiteboard, type WhiteboardHandle } from './Whiteboard';
 import { ArchieMascot } from './ArchieMascot';
 import { getAiAuthorizationHeader } from '../lib/supabase';
 import {
   requestDetectorEvaluation,
   type DetectorEvaluation,
 } from '../lib/detectorEval';
-import { RemedialQuestionRecommendations } from './RemedialQuestionRecommendations';
 
 interface StudyViewProps {
   onMascotState?: (state: 'idle' | 'focus' | 'success' | 'warning') => void;
@@ -83,7 +80,6 @@ interface DetectorFeedbackState {
   error?: boolean;
   errorMessage?: string;
   evaluation?: DetectorEvaluation;
-  recommendations?: RemedialQuestion[];
 }
 
 // Lightweight per-topic question bank so the quiz can run fully offline.
@@ -579,6 +575,10 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
   const [correctCount, setCorrectCount] = useState(0);
   const [confidence, setConfidence] = useState<'low' | 'medium' | 'high' | null>(null);
   const [showWhiteboard, setShowWhiteboard] = useState(false);
+  const [boardError, setBoardError] = useState<string | null>(null);
+  const [studyChatExpanded, setStudyChatExpanded] = useState(true);
+  const [studyChatInput, setStudyChatInput] = useState('');
+  const boardRef = useRef<WhiteboardHandle>(null);
   const [debriefHint, setDebriefHint] = useState<string | null>(null);
   const [isAiDebriefLoaded, setIsAiDebriefLoaded] = useState(false);
   const [isLoadingHint, setIsLoadingHint] = useState(false);
@@ -793,6 +793,42 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
     }
   };
 
+  const sendStudyWhiteboardToAiTeacher = async (messagePrompt = ''): Promise<void> => {
+    if (!boardRef.current?.hasUserDrawing()) {
+      setBoardError('Tahtada şu an bir çizim görünmüyor.');
+      return;
+    }
+    try {
+      const imageDataUrl = await boardRef.current.exportPng();
+      setBoardError(null);
+      const detail = {
+        view: 'ai-teacher',
+        imageDataUrl,
+        promptText: messagePrompt.trim(),
+      };
+      window.dispatchEvent(new CustomEvent('archie:navigate', { detail }));
+      if (onNavigate) onNavigate('ai-teacher');
+    } catch (error) {
+      setBoardError(error instanceof Error ? error.message : 'Tahta gönderilemedi.');
+    }
+  };
+
+  const sendWhiteboardToAiTeacher = (imageDataUrl: string): void => {
+    if (!boardRef.current?.hasUserDrawing()) {
+      setBoardError('Tahtada şu an bir çizim görünmüyor.');
+      return;
+    }
+    setBoardError(null);
+    window.dispatchEvent(
+      new CustomEvent('archie:navigate', {
+        detail: { view: 'ai-teacher', imageDataUrl },
+      }),
+    );
+    if (onNavigate) {
+      onNavigate('ai-teacher');
+    }
+  };
+
   const chooseTopic = (topicId: string): void => {
     const canonicalId = resolveCanonicalTopicId(topicId);
     const node = getTopicById(canonicalId);
@@ -831,15 +867,12 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
       expectedAnswer: q.options[q.answerIndex] || '',
       explanation: q.explanation ?? '',
     }).then((evaluation) => {
-      if (!recordDetectorScore(selectedTopicId, evaluation.score, detectorTicket)) return;
+      if (!recordDetectorEvaluation(selectedTopicId, evaluation, detectorTicket)) return;
       setDetectorFeedback((current) => current?.requestKey === requestKey
         ? {
             ...current,
             pending: false,
             evaluation,
-            recommendations: evaluation.status === 'correct'
-              ? []
-              : getRemedialQuestions(selectedTopicId, evaluation.similarQuestion),
           }
         : current);
       setRefreshKey((value) => value + 1);
@@ -1451,8 +1484,46 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
               </button>
             </div>
             <div style={{ height: '320px', position: 'relative' }}>
-              <Whiteboard compact />
+              <Whiteboard
+                ref={boardRef}
+                compact
+                onSendImage={sendWhiteboardToAiTeacher}
+                onExportError={setBoardError}
+              />
             </div>
+            <div className="study-floating-chat">
+              <button
+                type="button"
+                className="study-floating-chat-toggle"
+                onClick={() => setStudyChatExpanded((current) => !current)}
+              >
+                {studyChatExpanded ? '▾ Sohbeti Küçült' : '▴ Sohbeti Aç'}
+              </button>
+              {studyChatExpanded && (
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!studyChatInput.trim()) return;
+                    void sendStudyWhiteboardToAiTeacher(studyChatInput);
+                    setStudyChatInput('');
+                  }}
+                  style={{ display: 'flex', gap: '8px', padding: '8px' }}
+                >
+                  <input
+                    value={studyChatInput}
+                    onChange={(event) => setStudyChatInput(event.target.value)}
+                    placeholder="Tahta için sorunu yaz..."
+                    style={{ flex: 1 }}
+                  />
+                  <button type="submit">Gönder</button>
+                </form>
+              )}
+            </div>
+            {boardError && (
+              <p style={{ color: '#92400e', fontSize: '12px', margin: '8px 0 0' }}>
+                {boardError}
+              </p>
+            )}
           </div>
         )}
 
@@ -1646,7 +1717,6 @@ export function StudyView({ onMascotState, onNavigate }: StudyViewProps): ReactE
             )}
           </div>
         )}
-        <RemedialQuestionRecommendations questions={feedback.recommendations ?? []} />
       </div>
     );
   };

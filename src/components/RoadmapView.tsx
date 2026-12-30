@@ -7,6 +7,7 @@ import {
 import type { ExamLevel, SubjectCategory, TopicNode } from '../types';
 import {
   getLatestDetectorScore,
+  getLatestDetectorProgress,
   getMasteryDisplayPercent,
   masteryColor,
 } from '../lib/studyStore';
@@ -249,9 +250,14 @@ export function RoadmapView(): ReactElement {
     const cardFor = (node: TopicNode): ReactElement => {
       const pct = getMasteryDisplayPercent(node.id);
       const hasDetectorScore = getLatestDetectorScore(node.id) !== null;
-      const isMastered = pct >= 70;
+      const progress = getLatestDetectorProgress(node.id);
+      const isMastered = progress
+        ? progress.status === 'correct' && progress.isCorrect
+        : pct >= 70;
       const isStarted = pct > 0 || hasDetectorScore;
-      const isWeak = isStarted && pct < 40;
+      const isWeak = progress
+        ? progress.status === 'missing'
+        : isStarted && pct < 40;
       const state = isMastered ? 'done' : isStarted ? 'active' : 'locked';
       const pill = isMastered
         ? 'Tamamlandı'
@@ -276,9 +282,9 @@ export function RoadmapView(): ReactElement {
           </div>
           <div className="rm-bar"><i style={{ width: `${bar}%` }} /></div>
           <div className="rm-foot">
-            <span>Test Bankası • ⏱ {node.estimatedMinutes} dk</span>
+            <span>Test Bankası • ⏱ {node.estimatedMinutes ?? 0} dk</span>
             <span className="rm-foot-right">
-              {isMastered ? `${pct}/100` : `1/${pathNodes.length}`}
+              {`${pct}/100`}
               {isWeak ? <b className="rm-dot-sm wrong">✕</b> : isMastered ? <b className="rm-dot-sm done">●</b> : <b className="rm-dot-sm missing">●</b>}
             </span>
           </div>
